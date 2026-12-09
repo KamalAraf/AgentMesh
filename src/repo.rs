@@ -57,14 +57,10 @@ fn strip_verbatim(p: &Path) -> PathBuf {
 pub fn discover(cwd: &Path) -> Result<Repo, String> {
     let common = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .map_err(|_| "non sei in un repository git: AgentMesh lavora solo dentro un repository".to_string())?;
-    let canon = std::fs::canonicalize(&common)
-        .map_err(|e| format!("impossibile risolvere {common}: {e}"))?;
-    // shortcut: solo repository con `.git` come cartella (niente bare o submodule); estendere se servirà.
+    let canon = std::fs::canonicalize(&common).map_err(|e| format!("impossibile risolvere {common}: {e}"))?;
+    // Solo repository con `.git` come cartella: i repository bare e i submodule non sono supportati.
     if canon.file_name().and_then(|n| n.to_str()) != Some(".git") {
-        return Err(format!(
-            "repository non supportato (bare o submodule): {}",
-            strip_verbatim(&canon).display()
-        ));
+        return Err(format!("repository non supportato (bare o submodule): {}", strip_verbatim(&canon).display()));
     }
     let key = canon.to_string_lossy().to_lowercase();
     let id = format!("{:016x}", fnv1a64(key.as_bytes()));

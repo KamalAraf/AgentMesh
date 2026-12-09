@@ -207,11 +207,8 @@ fn long_poll_wakes_on_new_message() {
     let dir = r.dir.clone();
     let waiter = std::thread::spawn(move || {
         let t = std::time::Instant::now();
-        let out = Command::new(EXE)
-            .args(["inbox", "claude-1", "--wait", "30", "--json"])
-            .current_dir(dir)
-            .output()
-            .unwrap();
+        let out =
+            Command::new(EXE).args(["inbox", "claude-1", "--wait", "30", "--json"]).current_dir(dir).output().unwrap();
         (t.elapsed(), out)
     });
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -245,7 +242,8 @@ fn mcp_bridge_reads_and_replies() {
     assert_eq!(resp.len(), 5, "una risposta per richiesta, nessuna per la notifica: {resp:?}");
     assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
-    let tools: Vec<&str> = resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let tools: Vec<&str> =
+        resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_review", "mesh_agents"]);
     let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");

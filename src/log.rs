@@ -46,11 +46,7 @@ impl EventLog {
             }
             line_no += 1;
             let complete = line.last() == Some(&b'\n');
-            let parsed: Option<Envelope> = if complete {
-                serde_json::from_slice(&line).ok()
-            } else {
-                None
-            };
+            let parsed: Option<Envelope> = if complete { serde_json::from_slice(&line).ok() } else { None };
             let Some(env) = parsed else {
                 // Solo l'ultima riga può essere rotta (crash a metà scrittura): la si scarta.
                 let mut rest = [0u8; 1];
@@ -71,12 +67,7 @@ impl EventLog {
             if env.seq != last_seq + 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "{}: riga {line_no} ha seq {} invece di {}",
-                        path.display(),
-                        env.seq,
-                        last_seq + 1
-                    ),
+                    format!("{}: riga {line_no} ha seq {} invece di {}", path.display(), env.seq, last_seq + 1),
                 ));
             }
             if (env.seq - 1) % STRIDE == 0 {
@@ -104,7 +95,7 @@ impl EventLog {
         self.file.seek(SeekFrom::Start(self.len))?;
         self.file.write_all(&line)?;
         self.file.flush()?;
-        if (env.seq - 1) % STRIDE == 0 {
+        if (env.seq - 1).is_multiple_of(STRIDE) {
             self.index.push(self.len);
         }
         self.len += line.len() as u64;
@@ -157,12 +148,7 @@ impl LogView {
     }
 
     /// Gli ultimi `limit` eventi con seq < before che soddisfano `keep`, in ordine crescente.
-    pub fn backward(
-        &self,
-        before: u64,
-        limit: usize,
-        keep: impl Fn(&Envelope) -> bool,
-    ) -> io::Result<Vec<Envelope>> {
+    pub fn backward(&self, before: u64, limit: usize, keep: impl Fn(&Envelope) -> bool) -> io::Result<Vec<Envelope>> {
         let mut out: Vec<Envelope> = Vec::new();
         let end = before.min(self.last_seq + 1);
         if end <= 1 || limit == 0 {
@@ -322,12 +308,8 @@ mod tests {
         fill(&p, 700);
         let view = EventLog::open(&p, |_| {}).unwrap().view();
         // task-1 = multipli di 3; gli ultimi 4 prima di 600: 588, 591, 594, 597
-        let got: Vec<u64> = view
-            .backward(600, 4, |e| e.room.as_deref() == Some("task-1"))
-            .unwrap()
-            .iter()
-            .map(|e| e.seq)
-            .collect();
+        let got: Vec<u64> =
+            view.backward(600, 4, |e| e.room.as_deref() == Some("task-1")).unwrap().iter().map(|e| e.seq).collect();
         assert_eq!(got, vec![588, 591, 594, 597]);
         // più di un blocco: 300 messaggi di general prima di 700
         let many = view.backward(700, 300, |e| e.room.as_deref() == Some("general")).unwrap();

@@ -173,11 +173,7 @@ pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
 }
 
 fn describe(tasks: &[Task]) -> String {
-    tasks
-        .iter()
-        .map(|t| format!("{} ({})", t.id, t.assignee.as_deref().unwrap_or("?")))
-        .collect::<Vec<_>>()
-        .join(", ")
+    tasks.iter().map(|t| format!("{} ({})", t.id, t.assignee.as_deref().unwrap_or("?"))).collect::<Vec<_>>().join(", ")
 }
 
 /// Attende che nessun task sia running. Ogni evento sveglia la Condvar; il keepalive scopre
@@ -198,8 +194,12 @@ fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), A
             if t.timed_out() {
                 drop(st);
                 let mut w = pipe;
-                let gone = w.write_all(b"
-").is_err();
+                let gone = w
+                    .write_all(
+                        b"
+",
+                    )
+                    .is_err();
                 st = State::lock(shared);
                 gone.then(|| "drain annullato dall'utente".to_string())
             } else {

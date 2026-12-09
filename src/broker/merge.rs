@@ -62,11 +62,14 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     record(&mut st, shared, who.name(), "review", &t, vec![assignee.clone()], text)?;
     drop(st);
     // Modifiche richieste a un agente headless: il suo worker riparte con la nota nel prompt.
-    let warnings: Vec<String> = if t.state == RUNNING { workers::start(shared, &t, &assignee).into_iter().collect() } else { vec![] };
+    let warnings: Vec<String> =
+        if t.state == RUNNING { workers::start(shared, &t, &assignee).into_iter().collect() } else { vec![] };
     Ok(json!({"task": t, "warnings": warnings}))
 }
 
 /// Il task da unire al posto di `t`: il suo resolve approvato, se c'è.
+// Vive per una sola pianificazione di pochi task: la dimensione non conta.
+#[allow(clippy::large_enum_variant)]
 enum Slot {
     Ready(Task),
     /// Un resolve esiste ma non è ancora approvato.
@@ -137,11 +140,7 @@ fn preview(shared: &Shared) -> Res {
         .collect();
     let steps: Vec<Step> = ready
         .iter()
-        .map(|t| Step {
-            task: t.id.clone(),
-            branch: t.branch.clone().unwrap_or_default(),
-            message: merge_message(t),
-        })
+        .map(|t| Step { task: t.id.clone(), branch: t.branch.clone().unwrap_or_default(), message: merge_message(t) })
         .collect();
     let ids: Vec<String> = steps.iter().map(|s| s.task.clone()).collect();
 
@@ -196,7 +195,10 @@ fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[Strin
     let t = Task {
         id: task::task_id(num),
         title: format!("Risolvi i conflitti di {} con i task già integrati", original.id),
-        done_when: format!("{} unito in questo branch senza conflitti, con i test verdi", task::branch_name(&original.id)),
+        done_when: format!(
+            "{} unito in questo branch senza conflitti, con i test verdi",
+            task::branch_name(&original.id)
+        ),
         paths: original.paths.clone(),
         depends_on: vec![],
         state: OPEN.into(),
@@ -240,7 +242,10 @@ fn apply(shared: &Shared, req: &Value) -> Res {
     }
     let dirty = task::dirty_files(&root).map_err(git_err)?;
     if !dirty.is_empty() {
-        return Err(err("dirty_tree", format!("modifiche non committate: {}. Committale o mettile da parte", dirty.join(", "))));
+        return Err(err(
+            "dirty_tree",
+            format!("modifiche non committate: {}. Committale o mettile da parte", dirty.join(", ")),
+        ));
     }
     if merge::rev_parse(&root, &p.base).map_err(git_err)? != p.base_commit {
         return Err(stale(format!("{} è avanzato dopo il preview", p.base)));

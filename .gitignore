@@ -1,28 +1,18 @@
-# System / editor
-.DS_Store
-Thumbs.db
+# Build
+target/
+
+# Editor e sistema
 .idea/
 .vscode/
 *.swp
+.DS_Store
+Thumbs.db
 
-# Logs
+# Log e segreti
 *.log
-
-# Env / secrets
 .env
 .env.*
 *.local
-
-# Dependencies / build (uncomment/adapt to your stack)
-node_modules/
-dist/
-build/
-.venv/
-__pycache__/
-*.pyc
-
-# Rust
-target/
 
 # AgentMesh: stato locale della sessione (log, token, worktree); si versiona solo agentmesh.toml
 .agentmesh/*

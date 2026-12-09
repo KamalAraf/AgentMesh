@@ -194,9 +194,8 @@ pub(super) fn auto_claim(shared: &Arc<Shared>) {
         if open.is_empty() {
             return;
         }
-        let auto = agents
-            .into_iter()
-            .filter(|a| matches!(worker::agent_config(&shared.repo, a), Ok(Some(c)) if c.auto_start));
+        let auto =
+            agents.into_iter().filter(|a| matches!(worker::agent_config(&shared.repo, a), Ok(Some(c)) if c.auto_start));
         let mut taken = Vec::new();
         for agent in auto {
             for id in open.iter().filter(|id| !taken.contains(*id)) {

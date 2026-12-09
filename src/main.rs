@@ -8,8 +8,8 @@ mod log;
 mod mcp;
 mod merge;
 mod model;
-mod task;
 mod repo;
+mod task;
 mod win;
 mod worker;
 

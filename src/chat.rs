@@ -43,13 +43,16 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
     let id = e["id"].as_str().unwrap_or("");
     let line = match e["kind"].as_str().unwrap_or("") {
         "chat" => {
-            let to: Vec<&str> = e["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            let arrow = if to.is_empty() { String::new() } else { format!(" {} {}", style.sym("→", "->"), to.join(", ")) };
+            let to: Vec<&str> =
+                e["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let arrow =
+                if to.is_empty() { String::new() } else { format!(" {} {}", style.sym("→", "->"), to.join(", ")) };
             let reply = e["reply_to"]
                 .as_str()
                 .map(|r| style.dim(&format!(" {} {r}", style.sym("↪", "re:"))))
                 .unwrap_or_default();
-            let mark = if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
+            let mark =
+                if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
             let suppressed = e["body"]["suppressed_to"]
                 .as_array()
                 .filter(|a| !a.is_empty())
@@ -80,8 +83,16 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
             format!("{} {} {agent} {what}", style.dim(&time), style.accent("*"))
         }
         "task" => {
-            let mark = if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
-            format!("{} {}{} {}{}", style.dim(&time), mark, style.accent(style.sym("▸", ">")), style.dim(&room), style.accent(text))
+            let mark =
+                if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
+            format!(
+                "{} {}{} {}{}",
+                style.dim(&time),
+                mark,
+                style.accent(style.sym("▸", ">")),
+                style.dim(&room),
+                style.accent(text)
+            )
         }
         "receipt" => {
             let msg = e["body"]["msg"].as_str().unwrap_or("?");
@@ -166,9 +177,7 @@ pub fn run(repo: &Repo) -> Result<(), String> {
 
     println!("{}", style.bold(&format!("AgentMesh · {}", repo.root.display())));
     println!("{}", style.dim("/help per i comandi, /quit per uscire"));
-    let hist = send
-        .call(json!({"op": "inbox", "before_seq": last + 1, "limit": 20}))
-        .map_err(|e| e.to_string())?;
+    let hist = send.call(json!({"op": "inbox", "before_seq": last + 1, "limit": 20})).map_err(|e| e.to_string())?;
     for m in hist["messages"].as_array().into_iter().flatten() {
         if let Some(l) = render(m, &style) {
             println!("{l}");
@@ -226,9 +235,9 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                     Ok(())
                 }
                 "reply" => match rest.trim().split_once(' ') {
-                    Some((id, body)) => send
-                        .call(json!({"op": "say", "text": body, "room": room, "reply_to": id}))
-                        .map(|_| ()),
+                    Some((id, body)) => {
+                        send.call(json!({"op": "say", "text": body, "room": room, "reply_to": id})).map(|_| ())
+                    }
                     None => {
                         println!("uso: /reply <msg-N> <testo>");
                         Ok(())
@@ -253,7 +262,8 @@ pub fn run(repo: &Repo) -> Result<(), String> {
 }
 
 pub fn status_line(v: &Value) -> String {
-    let online: Vec<&str> = v["online"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let online: Vec<&str> =
+        v["online"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     format!(
         "broker pid {} · sessione {} · base {} · {} eventi · {} agenti ({} online: {}) · {} task ({} running) · attivo da {}s",
         v["pid"],

@@ -12,7 +12,7 @@ mod workers;
 
 use crate::client::read_line_limited;
 use crate::log::EventLog;
-use crate::model::{self, Envelope, GENERAL, MAX_FRAME, PROTOCOL_VERSION, Subscription, SYSTEM, USER};
+use crate::model::{self, Envelope, GENERAL, MAX_FRAME, PROTOCOL_VERSION, SYSTEM, Subscription, USER};
 use crate::repo::{self, Repo};
 use crate::task::Task;
 use crate::win;
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 const KEEPALIVE: Duration = Duration::from_secs(10);
 const MAX_WAIT_S: u64 = 120;
 const SNAPSHOT_EVERY: u32 = 100;
-/// shortcut: dedup limitata alle ultime N coppie (mittente, client_ref); i reinvii arrivano subito.
+/// Coppie (mittente, client_ref) ricordate per la deduplica: i reinvii arrivano subito, quindi bastano le ultime.
 const DEDUP_CAP: usize = 4096;
 
 #[derive(Debug, Clone)]
@@ -153,40 +153,41 @@ impl State {
 
     /// Aggiorna lo stato derivato da un evento (usato anche nel replay all'avvio).
     fn note_event(&mut self, env: &Envelope) {
-        if env.kind == "task" {
-            if let Ok(task) = serde_json::from_value::<Task>(env.body["task"].clone()) {
-                // Assegnatario e reviewer seguono la stanza del task da quando ne fanno parte.
-                // shortcut: l'iscrizione resta anche dopo un release; toglierla se diventa rumore.
-                for a in task.assignee.iter().chain(task.reviewer.iter()) {
-                    if let Some(agent) = self.agents.get_mut(a) {
-                        if !agent.subs.iter().any(|s| s.room == task.id) {
-                            agent.subs.push(Subscription { room: task.id.clone(), joined_seq: env.seq });
-                        }
-                    }
+        if env.kind == "task"
+            && let Ok(task) = serde_json::from_value::<Task>(env.body["task"].clone())
+        {
+            // Assegnatario e reviewer seguono la stanza del task da quando ne fanno parte.
+            // L'iscrizione resta anche dopo un release: chi ha lavorato al task ne segue il seguito.
+            for a in task.assignee.iter().chain(task.reviewer.iter()) {
+                if let Some(agent) = self.agents.get_mut(a)
+                    && !agent.subs.iter().any(|s| s.room == task.id)
+                {
+                    agent.subs.push(Subscription { room: task.id.clone(), joined_seq: env.seq });
                 }
-                self.tasks.insert(task.num(), task);
             }
+            self.tasks.insert(task.num(), task);
         }
-        if env.kind == "agent" && env.body["action"] == "added" {
-            if let Some(id) = env.body["agent"].as_str() {
-                self.agents.insert(
-                    id.to_string(),
-                    Agent {
-                        provider: env.body["provider"].as_str().unwrap_or("").to_string(),
-                        subs: vec![Subscription { room: GENERAL.into(), joined_seq: env.seq }],
-                    },
-                );
-                self.persisted.cursors.entry(id.to_string()).or_insert(env.seq);
-            }
+        if env.kind == "agent"
+            && env.body["action"] == "added"
+            && let Some(id) = env.body["agent"].as_str()
+        {
+            self.agents.insert(
+                id.to_string(),
+                Agent {
+                    provider: env.body["provider"].as_str().unwrap_or("").to_string(),
+                    subs: vec![Subscription { room: GENERAL.into(), joined_seq: env.seq }],
+                },
+            );
+            self.persisted.cursors.entry(id.to_string()).or_insert(env.seq);
         }
         if let Some(r) = &env.client_ref {
             let key = (env.from.clone(), r.clone());
             if self.dedup.insert(key.clone(), env.seq).is_none() {
                 self.dedup_order.push_back(key);
-                if self.dedup_order.len() > DEDUP_CAP {
-                    if let Some(old) = self.dedup_order.pop_front() {
-                        self.dedup.remove(&old);
-                    }
+                if self.dedup_order.len() > DEDUP_CAP
+                    && let Some(old) = self.dedup_order.pop_front()
+                {
+                    self.dedup.remove(&old);
                 }
             }
         }
@@ -222,20 +223,16 @@ pub fn run(repo: Repo) -> Result<(), String> {
     let first = win::create_pipe_instance(&repo.pipe_name, &sec, true)
         .map_err(|e| format!("broker già attivo per questo repository ({e})"))?;
 
-    let mut persisted: Persisted = std::fs::read(repo.state_path())
-        .ok()
-        .and_then(|d| serde_json::from_slice(&d).ok())
-        .unwrap_or_default();
+    let mut persisted: Persisted =
+        std::fs::read(repo.state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
     if persisted.session_id.is_empty() {
         persisted.session_id = format!("s-{}", win::random_hex(6).map_err(|e| e.to_string())?);
     }
     if persisted.base.is_none() {
         persisted.base = repo::current_branch(&repo.root);
     }
-    let tokens: BTreeMap<String, String> = std::fs::read(repo.tokens_path())
-        .ok()
-        .and_then(|d| serde_json::from_slice(&d).ok())
-        .unwrap_or_default();
+    let tokens: BTreeMap<String, String> =
+        std::fs::read(repo.tokens_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
 
     // Il replay ricostruisce agenti e dedup; i cursori vengono da state.json.
     let mut replay: Vec<Envelope> = Vec::new();

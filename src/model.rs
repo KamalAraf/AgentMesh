@@ -57,14 +57,10 @@ pub fn parse_msg_id(id: &str) -> Option<u64> {
 
 /// ID agente: minuscole, cifre e trattini, 1-32 caratteri, non riservato.
 pub fn validate_agent_id(id: &str) -> Result<(), String> {
-    let ok_chars = id
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let ok_chars = id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     let starts_ok = id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     if id.is_empty() || id.len() > 32 || !ok_chars || !starts_ok || id.ends_with('-') {
-        return Err(format!(
-            "agent_id non valido: '{id}' (usa minuscole, cifre e '-', per esempio claude-1)"
-        ));
+        return Err(format!("agent_id non valido: '{id}' (usa minuscole, cifre e '-', per esempio claude-1)"));
     }
     if matches!(id, "user" | "system" | "all") {
         return Err(format!("agent_id riservato: '{id}'"));
@@ -97,16 +93,12 @@ pub fn parse_mentions(text: &str) -> Vec<String> {
         let prev_is_word = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
         if c == '@' && !in_code && !prev_is_word {
             let mut j = i + 1;
-            while j < chars.len()
-                && (chars[j].is_ascii_alphanumeric() || chars[j] == '-' || chars[j] == '_')
-            {
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '-' || chars[j] == '_') {
                 j += 1;
             }
             let token: String = chars[i + 1..j].iter().collect();
             let token = token.trim_end_matches('-').to_ascii_lowercase();
-            if token.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-                && !out.contains(&token)
-            {
+            if token.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && !out.contains(&token) {
                 out.push(token);
             }
             i = j;
@@ -127,10 +119,9 @@ pub enum MentionError {
 impl std::fmt::Display for MentionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MentionError::Unknown(t) => write!(
-                f,
-                "@{t}: agente inesistente (vedi `agents`; per scrivere una @ letterale usa i backtick)"
-            ),
+            MentionError::Unknown(t) => {
+                write!(f, "@{t}: agente inesistente (vedi `agents`; per scrivere una @ letterale usa i backtick)")
+            }
             MentionError::Ambiguous(t, opts) => {
                 write!(f, "@{t} è ambiguo, scegli uno di: {}", opts.join(", "))
             }
@@ -142,11 +133,7 @@ impl std::fmt::Display for MentionError {
 }
 
 /// Trasforma le menzioni in destinatari. `@all` = tutti gli agenti tranne il mittente.
-pub fn resolve_mentions(
-    tokens: &[String],
-    agents: &[String],
-    sender: &str,
-) -> Result<Vec<String>, MentionError> {
+pub fn resolve_mentions(tokens: &[String], agents: &[String], sender: &str) -> Result<Vec<String>, MentionError> {
     let mut to: Vec<String> = Vec::new();
     let push = |id: &str, to: &mut Vec<String>| {
         if id != sender && !to.iter().any(|x| x == id) {
@@ -241,10 +228,7 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 }
 
 pub fn now_rfc3339() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     format_rfc3339(secs)
 }
 
@@ -253,12 +237,7 @@ pub fn format_rfc3339(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -277,8 +256,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// `YYYY-MM-DDTHH:MM:SSZ` -> (anno, mese, giorno, ora, minuti, secondi)
 pub fn parse_rfc3339(ts: &str) -> Option<(u16, u16, u16, u16, u16, u16)> {
     let b = ts.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':'
-    {
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
         return None;
     }
     let n = |r: std::ops::Range<usize>| ts.get(r)?.parse::<u16>().ok();
@@ -290,10 +268,7 @@ mod tests {
     use super::*;
 
     fn agents() -> Vec<String> {
-        ["claude-1", "claude-2", "copilot-1", "opencode-1"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+        ["claude-1", "claude-2", "copilot-1", "opencode-1"].iter().map(|s| s.to_string()).collect()
     }
 
     fn env(seq: u64, kind: &str, room: Option<&str>, from: &str, to: &[&str]) -> Envelope {
@@ -316,10 +291,7 @@ mod tests {
 
     #[test]
     fn mentions_basic_and_punctuation() {
-        assert_eq!(
-            parse_mentions("@claude-1, guarda. @copilot-1: ok @claude-1"),
-            vec!["claude-1", "copilot-1"]
-        );
+        assert_eq!(parse_mentions("@claude-1, guarda. @copilot-1: ok @claude-1"), vec!["claude-1", "copilot-1"]);
         assert_eq!(parse_mentions("ciao @Copilot-1."), vec!["copilot-1"]);
     }
 
@@ -341,10 +313,7 @@ mod tests {
             resolve_mentions(&t(&["claude"]), &a, "user"),
             Err(MentionError::Ambiguous("claude".into(), t(&["claude-1", "claude-2"])))
         );
-        assert_eq!(
-            resolve_mentions(&t(&["nessuno"]), &a, "user"),
-            Err(MentionError::Unknown("nessuno".into()))
-        );
+        assert_eq!(resolve_mentions(&t(&["nessuno"]), &a, "user"), Err(MentionError::Unknown("nessuno".into())));
     }
 
     #[test]
@@ -353,10 +322,7 @@ mod tests {
         let to = resolve_mentions(&["all".to_string()], &a, "claude-1").unwrap();
         assert_eq!(to, vec!["claude-2", "copilot-1", "opencode-1"]);
         let many: Vec<String> = (1..=7).map(|i| format!("bot-{i}")).collect();
-        assert_eq!(
-            resolve_mentions(&["all".to_string()], &many, "user"),
-            Err(MentionError::FanoutExceeded(7))
-        );
+        assert_eq!(resolve_mentions(&["all".to_string()], &many, "user"), Err(MentionError::FanoutExceeded(7)));
     }
 
     #[test]
@@ -399,11 +365,7 @@ mod tests {
         // i propri messaggi mai
         assert!(!in_agent_stream(&env(12, "chat", Some(GENERAL), "claude-1", &[]), "claude-1", &subs));
         // menzione da una stanza non iscritta: inclusa
-        assert!(in_agent_stream(
-            &env(13, "chat", Some("task-7"), "copilot-1", &["claude-1"]),
-            "claude-1",
-            &subs
-        ));
+        assert!(in_agent_stream(&env(13, "chat", Some("task-7"), "copilot-1", &["claude-1"]), "claude-1", &subs));
         // stanza non iscritta senza menzione: esclusa
         assert!(!in_agent_stream(&env(14, "chat", Some("task-7"), "user", &[]), "claude-1", &subs));
         // fermato dal limite di hop: escluso anche se pubblico nella stanza

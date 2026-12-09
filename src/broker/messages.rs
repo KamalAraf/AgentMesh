@@ -2,7 +2,7 @@
 
 use super::{KEEPALIVE, MAX_WAIT_S, Res, Shared, State, Who, err, io_err};
 use crate::log::LogView;
-use crate::model::{self, Envelope, GENERAL, MAX_HOPS, MAX_RESPONSE, MAX_TEXT, Subscription, SYSTEM, USER};
+use crate::model::{self, Envelope, GENERAL, MAX_HOPS, MAX_RESPONSE, MAX_TEXT, SYSTEM, Subscription, USER};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Write;
@@ -50,20 +50,21 @@ pub(super) fn say(shared: &Shared, who: &Who, req: &Value) -> Res {
         Some(id) => {
             let seq = model::parse_msg_id(id).ok_or_else(|| err("bad_reply_to", format!("id non valido: '{id}'")))?;
             let view = State::lock(shared).log.view();
-            let p = read_event(&view, seq).ok_or_else(|| err("unknown_message", format!("messaggio {id} inesistente")))?;
+            let p =
+                read_event(&view, seq).ok_or_else(|| err("unknown_message", format!("messaggio {id} inesistente")))?;
             Some(p)
         }
     };
 
     let mut st = State::lock(shared);
-    if let Some(r) = &client_ref {
-        if let Some(seq) = st.dedup.get(&(from.clone(), r.clone())) {
-            return Ok(json!({"id": model::msg_id(*seq), "seq": seq, "duplicate": true}));
-        }
+    if let Some(r) = &client_ref
+        && let Some(seq) = st.dedup.get(&(from.clone(), r.clone()))
+    {
+        return Ok(json!({"id": model::msg_id(*seq), "seq": seq, "duplicate": true}));
     }
     let mentions = model::parse_mentions(text);
-    let to = model::resolve_mentions(&mentions, &st.agent_ids(), &from)
-        .map_err(|e| err("bad_mention", e.to_string()))?;
+    let to =
+        model::resolve_mentions(&mentions, &st.agent_ids(), &from).map_err(|e| err("bad_mention", e.to_string()))?;
     let hop = model::hop_for(&from, parent.as_ref().map(|p| p.hop));
     let suppressed = from != USER && hop > MAX_HOPS && to.iter().any(|t| t != USER);
     let (to_final, suppressed_to) = if suppressed {

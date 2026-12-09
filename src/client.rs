@@ -12,7 +12,10 @@ pub enum ClientError {
     Offline,
     Io(String),
     /// Errore restituito dal broker: codice e messaggio leggibile.
-    Api { code: String, message: String },
+    Api {
+        code: String,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for ClientError {
@@ -39,7 +42,11 @@ impl From<io::Error> for ClientError {
 pub enum Ident {
     User,
     /// `session = true`: la connessione unica e duratura dell'agente (bridge MCP).
-    Agent { id: String, token: String, session: bool },
+    Agent {
+        id: String,
+        token: String,
+        session: bool,
+    },
 }
 
 /// Legge una riga fino a `max` byte. `Ok(None)` = fine del flusso.
@@ -113,8 +120,9 @@ impl Client {
 
 /// Token di un agente, letto da `.agentmesh/tokens.json` (mai dalla config del client MCP).
 pub fn load_token(repo: &Repo, agent: &str) -> Result<String, String> {
-    let data = std::fs::read_to_string(repo.tokens_path())
-        .map_err(|_| format!("nessun token per '{agent}': registralo con `AgentMesh.exe add {agent} --provider ...`"))?;
+    let data = std::fs::read_to_string(repo.tokens_path()).map_err(|_| {
+        format!("nessun token per '{agent}': registralo con `AgentMesh.exe add {agent} --provider ...`")
+    })?;
     let map: Value = serde_json::from_str(&data).map_err(|e| format!("tokens.json non valido: {e}"))?;
     map[agent]
         .as_str()
@@ -132,12 +140,9 @@ mod tests {
         let mut r = BufReader::with_capacity(4, &data[..]);
         assert_eq!(read_line_limited(&mut r, 100).unwrap(), Some(b"abc".to_vec()));
         assert_eq!(read_line_limited(&mut r, 100).unwrap(), Some(Vec::new()));
-        assert_eq!(
-            read_line_limited(&mut r, 100).unwrap(),
-            Some(b"long-line-without-newline".to_vec())
-        );
+        assert_eq!(read_line_limited(&mut r, 100).unwrap(), Some(b"long-line-without-newline".to_vec()));
         assert_eq!(read_line_limited(&mut r, 100).unwrap(), None);
-        let big = vec![b'x'; 50];
+        let big = [b'x'; 50];
         let mut r = BufReader::with_capacity(8, &big[..]);
         assert!(read_line_limited(&mut r, 10).is_err());
     }

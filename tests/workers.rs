@@ -50,7 +50,8 @@ fn pid_alive(pid: &str) -> bool {
 }
 
 fn worker_pid(claim: &Value) -> String {
-    let w = claim["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("pid ")).unwrap();
+    let w =
+        claim["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("pid ")).unwrap();
     w.split("pid ").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().to_string()
 }
 
@@ -107,7 +108,10 @@ fn timeout_and_cancel_kill_the_whole_worker() {
     for a in ["slow-1", "slow-2", "yolo-1"] {
         r.ok(&["add", a, "--provider", "x"]);
     }
-    assert!(r.ok(&["agents"]).contains("ATTENZIONE: il worker gira senza controllo dei permessi (--dangerously-skip-permissions)"));
+    assert!(
+        r.ok(&["agents"])
+            .contains("ATTENZIONE: il worker gira senza controllo dei permessi (--dangerously-skip-permissions)")
+    );
     r.ok(&["task", "new", "Lento", "--paths", "src"]);
     r.ok(&["task", "new", "Annullato", "--paths", "docs"]);
     r.ok(&["task", "new", "Senza programma", "--paths", "lib"]);

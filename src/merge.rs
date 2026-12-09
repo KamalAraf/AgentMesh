@@ -28,17 +28,22 @@ pub struct Step {
 }
 
 pub enum Simulation {
-    Clean { head: String, heads: Vec<String> },
+    Clean {
+        head: String,
+        heads: Vec<String>,
+    },
     /// Il passo `index` va in conflitto su `files`; `parent` è l'ultimo commit pulito.
-    Conflict { index: usize, parent: String, files: Vec<String> },
+    Conflict {
+        index: usize,
+        parent: String,
+        files: Vec<String>,
+    },
 }
 
 /// Ordine topologico su `depends_on` (solo tra i task dati), a parità per numero.
 pub fn order(deps: &BTreeMap<u64, Vec<u64>>) -> Result<Vec<u64>, String> {
-    let mut pending: BTreeMap<u64, BTreeSet<u64>> = deps
-        .iter()
-        .map(|(n, d)| (*n, d.iter().copied().filter(|x| deps.contains_key(x)).collect()))
-        .collect();
+    let mut pending: BTreeMap<u64, BTreeSet<u64>> =
+        deps.iter().map(|(n, d)| (*n, d.iter().copied().filter(|x| deps.contains_key(x)).collect())).collect();
     let mut out = Vec::with_capacity(pending.len());
     while let Some(next) = pending.iter().find(|(_, d)| d.is_empty()).map(|(n, _)| *n) {
         pending.remove(&next);

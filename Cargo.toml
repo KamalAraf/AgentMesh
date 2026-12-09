@@ -2,12 +2,32 @@
 name = "agentmesh"
 version = "0.1.0"
 edition = "2024"
+description = "Broker locale per far lavorare in parallelo più agenti AI da riga di comando sullo stesso repository git"
+authors = ["KamalAraf"]
+repository = "https://github.com/KamalAraf/AgentMesh"
+readme = "README.md"
+keywords = ["agents", "mcp", "git", "worktree", "windows"]
+categories = ["command-line-utilities", "development-tools"]
+publish = false
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Time"] }
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
 
 [profile.release]
 opt-level = "z"

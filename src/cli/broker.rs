@@ -19,7 +19,10 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
         Err(e) => return Err(e.into()),
     };
     if a.has("json") {
-        println!("{}", json!({"ok": true, "pid": pid, "already_running": already, "root": repo.root.display().to_string()}));
+        println!(
+            "{}",
+            json!({"ok": true, "pid": pid, "already_running": already, "root": repo.root.display().to_string()})
+        );
         return Ok(());
     }
     if already {
@@ -95,7 +98,10 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
         Err(e) => return Err(e.into()),
     };
     let timeout_s = match a.get("timeout") {
-        Some(t) => Some(model::parse_duration_s(t).ok_or_else(|| Fail::Usage(format!("--timeout non valido: '{t}' (per esempio 90s, 10m, 1h)")))?),
+        Some(t) => Some(
+            model::parse_duration_s(t)
+                .ok_or_else(|| Fail::Usage(format!("--timeout non valido: '{t}' (per esempio 90s, 10m, 1h)")))?,
+        ),
         None => None,
     };
     if a.has("drain") {
@@ -128,4 +134,3 @@ pub(super) fn status(repo: &Repo, as_json: bool) -> Result<(), Fail> {
     }
     Ok(())
 }
-

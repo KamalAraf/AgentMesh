@@ -7,8 +7,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    LocalFree, SYSTEMTIME, WAIT_OBJECT_0,
+    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    SYSTEMTIME, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -17,13 +17,7 @@ use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG
 use windows_sys::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
-};
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -31,6 +25,10 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
@@ -100,12 +98,7 @@ impl PipeSecurity {
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: sddl è terminata da 0; sd viene liberato in Drop.
         let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                null_mut(),
-            )
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut())
         };
         if ok == 0 {
             return Err(io::Error::last_os_error());
@@ -194,9 +187,7 @@ pub fn connect_pipe(name: &str) -> io::Result<File> {
 pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
     // SAFETY: buffer di n byte; nessun handle di algoritmo con il flag system-preferred.
-    let status = unsafe {
-        BCryptGenRandom(null_mut(), buf.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
-    };
+    let status = unsafe { BCryptGenRandom(null_mut(), buf.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if status != 0 {
         return Err(io::Error::other(format!("BCryptGenRandom: 0x{status:08x}")));
     }
@@ -260,56 +251,6 @@ pub fn enable_ansi() -> bool {
             return false;
         }
         SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{BufRead, BufReader, Write};
-
-    #[test]
-    fn sid_and_random() {
-        assert!(current_user_sid().unwrap().starts_with("S-1-"));
-        let a = random_hex(16).unwrap();
-        assert_eq!(a.len(), 32);
-        assert_ne!(a, random_hex(16).unwrap());
-    }
-
-    #[test]
-    fn pipe_singleton_and_roundtrip() {
-        let name = format!("agentmesh-test-{}", random_hex(8).unwrap());
-        let sec = PipeSecurity::current_user_only().unwrap();
-        let server = create_pipe_instance(&name, &sec, true).unwrap();
-        // Seconda istanza "first": deve fallire, è il lock del singleton.
-        assert!(create_pipe_instance(&name, &sec, true).is_err());
-        let n2 = name.clone();
-        let t = std::thread::spawn(move || {
-            let mut c = connect_pipe(&n2).unwrap();
-            c.write_all(b"ping\n").unwrap();
-            let mut line = String::new();
-            BufReader::new(&c).read_line(&mut line).unwrap();
-            line
-        });
-        wait_for_client(&server).unwrap();
-        let mut line = String::new();
-        let mut r = BufReader::new(&server);
-        r.read_line(&mut line).unwrap();
-        assert_eq!(line, "ping\n");
-        (&server).write_all(b"pong\n").unwrap();
-        assert_eq!(t.join().unwrap(), "pong\n");
-    }
-
-    #[test]
-    fn connect_to_missing_pipe_is_not_found() {
-        let err = connect_pipe("agentmesh-test-does-not-exist").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn local_time_format() {
-        assert_eq!(local_hms("garbage"), "garbage");
-        assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
     }
 }
 
@@ -405,4 +346,54 @@ pub fn wait_process(process: &impl AsRawHandle, timeout: Duration) -> bool {
     let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
     // SAFETY: handle di processo valido per la durata della chiamata.
     unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn sid_and_random() {
+        assert!(current_user_sid().unwrap().starts_with("S-1-"));
+        let a = random_hex(16).unwrap();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, random_hex(16).unwrap());
+    }
+
+    #[test]
+    fn pipe_singleton_and_roundtrip() {
+        let name = format!("agentmesh-test-{}", random_hex(8).unwrap());
+        let sec = PipeSecurity::current_user_only().unwrap();
+        let server = create_pipe_instance(&name, &sec, true).unwrap();
+        // Seconda istanza "first": deve fallire, è il lock del singleton.
+        assert!(create_pipe_instance(&name, &sec, true).is_err());
+        let n2 = name.clone();
+        let t = std::thread::spawn(move || {
+            let mut c = connect_pipe(&n2).unwrap();
+            c.write_all(b"ping\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(&c).read_line(&mut line).unwrap();
+            line
+        });
+        wait_for_client(&server).unwrap();
+        let mut line = String::new();
+        let mut r = BufReader::new(&server);
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line, "ping\n");
+        (&server).write_all(b"pong\n").unwrap();
+        assert_eq!(t.join().unwrap(), "pong\n");
+    }
+
+    #[test]
+    fn connect_to_missing_pipe_is_not_found() {
+        let err = connect_pipe("agentmesh-test-does-not-exist").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn local_time_format() {
+        assert_eq!(local_hms("garbage"), "garbage");
+        assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
+    }
 }

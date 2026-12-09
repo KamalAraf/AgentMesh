@@ -86,7 +86,12 @@ fn preview_is_cumulative_and_apply_lands_exactly_the_preview() {
     assert!(log.contains("AgentMesh-Task: task-2") && log.contains("Reviewed-by: r-1"), "{log}");
 
     // senza conferma non succede nulla
-    let out = Command::new(EXE).args(["merge", "apply"]).current_dir(&r.dir).stdin(std::process::Stdio::null()).output().unwrap();
+    let out = Command::new(EXE)
+        .args(["merge", "apply"])
+        .current_dir(&r.dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("annullato"));
     assert!(r.err(&["review", &t1, "approve", "ok", "--agent", "r-1"]).contains("bad_state"));
 
@@ -99,7 +104,10 @@ fn preview_is_cumulative_and_apply_lands_exactly_the_preview() {
     assert!(!r.worktree(&t1).exists(), "worktree pulito rimosso dopo il merge");
     assert!(!has_preview(&r));
     // un task che dipende da task-1 ora si può prendere
-    let dep = r.json(&["task", "new", "Dopo", "--paths", "src/later", "--depends", &t1])["task"]["id"].as_str().unwrap().to_string();
+    let dep = r.json(&["task", "new", "Dopo", "--paths", "src/later", "--depends", &t1])["task"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     r.ok(&["task", "claim", &dep, "--agent", "a-1"]);
 }
 
@@ -147,7 +155,13 @@ fn conflict_with_the_base_is_resolved_by_a_resolve_task() {
     assert_eq!(git(&r.dir, &["rev-parse", &format!("mesh/resolve-{t1}")]), base);
     // l'autore del task originale viene avvisato
     let inbox = r.json(&["inbox", "a-1", "--limit", "50"]);
-    assert!(inbox["messages"].as_array().unwrap().iter().any(|m| m["body"]["text"].as_str().unwrap_or("").contains(&resolve)));
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["body"]["text"].as_str().unwrap_or("").contains(&resolve))
+    );
     // un secondo preview non crea un altro resolve: aspetta quello esistente
     let again = r.json(&["merge", "preview"]);
     assert_eq!(again["waiting"]["resolve"], resolve.as_str());
@@ -168,7 +182,10 @@ fn conflict_with_the_base_is_resolved_by_a_resolve_task() {
     let v = r.json(&["merge", "apply", "--yes"]);
     assert_eq!(v["merged"], serde_json::json!([resolve, t1]));
     // git su Windows (core.autocrlf) può scrivere CRLF nel working tree
-    assert_eq!(std::fs::read_to_string(r.dir.join("src/a.rs")).unwrap().replace("\r\n", "\n"), "riga dell'utente e dell'agente\n");
+    assert_eq!(
+        std::fs::read_to_string(r.dir.join("src/a.rs")).unwrap().replace("\r\n", "\n"),
+        "riga dell'utente e dell'agente\n"
+    );
     assert_eq!(state(&r, &t1), "merged");
 }
 
@@ -194,4 +211,3 @@ fn preview_refuses_to_invent_an_identity() {
     assert!(r.err(&["merge", "preview"]).contains("user.email"));
     assert!(!has_preview(&r));
 }
-

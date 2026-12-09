@@ -202,10 +202,8 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
     if count == 0 {
         return Err(format!("nessun commit su {branch} dopo il fork point: committa il lavoro prima di task done"));
     }
-    let files: Vec<String> = repo::git(&repo.root, &["diff", "--name-only", fp, branch])?
-        .lines()
-        .map(String::from)
-        .collect();
+    let files: Vec<String> =
+        repo::git(&repo.root, &["diff", "--name-only", fp, branch])?.lines().map(String::from).collect();
     // Tutti i file toccati da qualsiasi commit: un segreto aggiunto e poi tolto resta nella storia.
     let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
     let mut secrets: Vec<&str> =
@@ -244,7 +242,10 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
             wrong.join(", ")
         ));
     }
-    let coauth = repo::git(&repo.root, &["log", "--format=%h%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)", &range])?;
+    let coauth = repo::git(
+        &repo.root,
+        &["log", "--format=%h%x09%(trailers:key=Co-authored-by,valueonly,separator=%x2C)", &range],
+    )?;
     let with_coauthor: Vec<&str> = coauth
         .lines()
         .filter(|l| l.split_once('\t').is_some_and(|(_, v)| !v.trim().is_empty()))
@@ -277,7 +278,11 @@ pub fn remove_worktree(repo: &Repo, id: &str) -> Result<(), String> {
     }
     let dirty = dirty_files(&path)?;
     if !dirty.is_empty() {
-        return Err(format!("worktree {} non rimosso: modifiche non committate ({})", path.display(), dirty.join(", ")));
+        return Err(format!(
+            "worktree {} non rimosso: modifiche non committate ({})",
+            path.display(),
+            dirty.join(", ")
+        ));
     }
     repo::git(&repo.root, &["worktree", "remove", &git_path(&path)]).map(|_| ())
 }

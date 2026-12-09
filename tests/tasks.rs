@@ -126,7 +126,12 @@ fn done_requires_clean_in_scope_commits_by_the_user() {
     assert!(r.err(&done).contains("diverso da test@example.invalid"));
     reset();
 
-    commit_file(&wt, "src/b.rs", "b", "feat: b\n\nAgentMesh-Agent: a-1\nCo-authored-by: Claude <noreply@anthropic.com>");
+    commit_file(
+        &wt,
+        "src/b.rs",
+        "b",
+        "feat: b\n\nAgentMesh-Agent: a-1\nCo-authored-by: Claude <noreply@anthropic.com>",
+    );
     assert!(r.err(&done).contains("Co-authored-by"));
     reset();
 
@@ -267,7 +272,11 @@ fn stop_refuses_with_running_tasks_and_force_blocks_them() {
     r.ok(&["stop", "--force"]);
     r.start();
     let t = state(&r, "task-1");
-    assert_eq!((t["state"].as_str(), t["assignee"].as_str()), (Some("blocked"), Some("a-1")), "lease intatta dopo il riavvio");
+    assert_eq!(
+        (t["state"].as_str(), t["assignee"].as_str()),
+        (Some("blocked"), Some("a-1")),
+        "lease intatta dopo il riavvio"
+    );
     assert_eq!(t["reason"], "stop forzato");
     assert!(r.err(&["task", "claim", "task-1", "--agent", "b-1"]).contains("bad_state"));
     assert_eq!(r.json(&["task", "retry", "task-1", "--agent", "a-1"])["task"]["state"], "running");
@@ -293,7 +302,13 @@ fn drain_waits_for_running_tasks_and_cancels_on_timeout() {
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert!(r.err(&["task", "retry", "task-2", "--agent", "b-1"]).contains("draining"));
     let notice = r.json(&["inbox", "a-1", "--limit", "50"]);
-    assert!(notice["messages"].as_array().unwrap().iter().any(|m| m["body"]["text"].as_str().unwrap_or("").contains("stop richiesto")));
+    assert!(
+        notice["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["body"]["text"].as_str().unwrap_or("").contains("stop richiesto"))
+    );
     r.ok(&["task", "block", "task-1", "fermato per lo stop", "--agent", "a-1"]);
     let out = stopper.join().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

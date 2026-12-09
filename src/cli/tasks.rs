@@ -27,7 +27,9 @@ pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
 
 fn request(a: &Args) -> Result<(String, Value), Fail> {
     let Some(action) = a.pos.first().cloned() else {
-        return Err(Fail::Usage("task: manca l'azione (new, list, show, claim, done, block, retry, release, cancel)".into()));
+        return Err(Fail::Usage(
+            "task: manca l'azione (new, list, show, claim, done, block, retry, release, cancel)".into(),
+        ));
     };
     let rest = &a.pos[1..];
     let id = || rest.first().cloned().ok_or_else(|| Fail::Usage(format!("task {action}: manca l'id del task")));
