@@ -1,0 +1,101 @@
+//! Ciclo di vita del broker: start (anche staccato), stop e status.
+
+use super::{Args, Fail, user};
+use crate::chat;
+use crate::client::{Client, ClientError, Ident};
+use crate::repo::{self, Repo};
+use crate::win;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+pub(super) fn start(repo: &Repo, background: bool) -> Result<(), Fail> {
+    repo::check_git_version(&repo.root)?;
+    repo::check_tokens_ignored(repo)?;
+    match Client::connect(repo, &Ident::User) {
+        Ok(mut c) => {
+            let s = c.call(json!({"op": "status"}))?;
+            println!("AgentMesh è già attivo (pid {}, sessione {})", s["pid"], s["session_id"].as_str().unwrap_or("?"));
+        }
+        Err(ClientError::Offline) => {
+            let pid = spawn_broker(repo)?;
+            println!("AgentMesh avviato in background (pid {pid}) per {}", repo.root.display());
+        }
+        Err(e) => return Err(e.into()),
+    }
+    if background {
+        println!("apri la chat con `AgentMesh.exe chat`, arresta con `AgentMesh.exe stop`");
+        return Ok(());
+    }
+    chat::run(repo).map_err(Fail::Other)
+}
+
+fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    std::fs::create_dir_all(&repo.dir).map_err(|e| Fail::Other(e.to_string()))?;
+    let log_path = repo.dir.join("broker.log");
+    let log = std::fs::File::create(&log_path).map_err(|e| Fail::Other(e.to_string()))?;
+    let exe = std::env::current_exe().map_err(|e| Fail::Other(e.to_string()))?;
+    win::stop_inheriting_std_handles();
+    let mut child = std::process::Command::new(exe)
+        .arg("__broker")
+        .current_dir(&repo.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|e| Fail::Other(format!("avvio del broker fallito: {e}")))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Client::connect(repo, &Ident::User) {
+            Ok(mut c) => {
+                let s = c.call(json!({"op": "status"}))?;
+                return Ok(s["pid"].as_u64().unwrap_or(0) as u32);
+            }
+            Err(ClientError::Offline) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            // Un altro `start` concorrente può aver vinto il lock: in quel caso ci si collega a lui.
+            if let Ok(mut c) = Client::connect(repo, &Ident::User) {
+                let s = c.call(json!({"op": "status"}))?;
+                return Ok(s["pid"].as_u64().unwrap_or(0) as u32);
+            }
+            let detail = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(Fail::Other(format!("il broker è terminato subito ({status}): {}", detail.trim())));
+        }
+        if Instant::now() >= deadline {
+            return Err(Fail::Other(format!("il broker non risponde dopo 10 s; vedi {}", log_path.display())));
+        }
+        // Solo durante l'avvio: attesa breve finché la pipe esiste.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
+    let mut c = match Client::connect(repo, &Ident::User) {
+        Ok(c) => c,
+        Err(ClientError::Offline) => {
+            println!("AgentMesh non è in esecuzione");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let req = json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout": a.get("timeout")});
+    c.call(req)?;
+    println!("AgentMesh arrestato");
+    Ok(())
+}
+
+pub(super) fn status(repo: &Repo, as_json: bool) -> Result<(), Fail> {
+    let v = user(repo)?.call(json!({"op": "status"}))?;
+    if as_json {
+        println!("{v}");
+    } else {
+        println!("{}", chat::status_line(&v));
+    }
+    Ok(())
+}
+

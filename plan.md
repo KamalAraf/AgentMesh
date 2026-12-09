@@ -82,20 +82,30 @@ Alternativa da valutare in fase 0: il crate `interprocess` invece di `windows-sy
 
 ```text
 src/
-  main.rs        # parsing CLI scritto a mano, dispatch dei verbi, avvio del broker staccato
-  broker.rs      # loop dei client, routing, consegna, ACK
-  log.rs         # events.jsonl append/replay, snapshot state.json
-  model.rs       # Envelope, Agent, Task, stati e transizioni (logica pura, testabile)
-  pipe.rs        # named pipe Windows + ACL
-  mcp.rs         # bridge MCP stdio <-> pipe
-  worker.rs      # avvio dei worker headless e raccolta dell'output
-  git.rs         # worktree, diff, merge-tree, merge
-  chat.rs        # chat line-mode (ANSI) e resa degli eventi
-  client.rs      # client richiesta/risposta della pipe, lettura con limite di frame
-  repo.rs        # identità del repository, controlli git e .gitignore
+  main.rs          # solo i moduli e main()
+  cli/             # interfaccia a riga di comando
+    mod.rs         #   argomenti, dispatch, codici di uscita
+    broker.rs      #   start (broker staccato) / stop / status
+    messages.rs    #   say / inbox (anche hook Stop) / agents / add
+    tasks.rs       #   task new|list|show|claim|done|block|retry|release|cancel
+    setup.rs       #   instructions
+  broker/          # il server
+    mod.rs         #   stato, avvio, replay, loop delle connessioni, dispatch delle op
+    admin.rs       #   hello / agents / status / add / stop (anche drain)
+    messages.rs    #   say / inbox (long-poll)
+    tasks.rs       #   transizioni dei task e lease
+  model.rs         # envelope, menzioni, hop, stream per agente (logica pura)
+  task.rs          # modello dei task, regole sui path, operazioni git dei worktree
+  log.rs           # events.jsonl append/replay con indice sparso
+  win.rs           # named pipe + ACL, random, ora locale, console
+  repo.rs          # identità del repository, controlli git e .gitignore
+  client.rs        # client richiesta/risposta della pipe
+  mcp.rs           # bridge MCP stdio <-> pipe
+  chat.rs          # chat line-mode (ANSI) e resa degli eventi
+  worker.rs        # (fase 5) worker headless e Job Object
 ```
 
-`model.rs` non fa I/O: contiene transizioni di stato, routing e dedup come funzioni pure. Lì si concentra la maggior parte dei test.
+`model.rs` e le regole sui path di `task.rs` non fanno I/O: lì si concentrano gli unit test. Il broker applica le transizioni sotto un unico lock e chiama git solo fuori dal lock.
 
 ## Protocollo
 
