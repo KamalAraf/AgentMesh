@@ -84,6 +84,10 @@ Due task attivi non possono toccare gli stessi file, quindi un conflitto nasce q
 ## Quando ti fermi
 
 - **Non puoi finire** (manca un'informazione, un test dipende da altro, serve una decisione): `mesh_task` con `action: "block"` e `reason`, poi chiedi in chat. Quando puoi ripartire: `retry`. Se vuoi lasciare il task a un altro: `release` (dopo `block`); il prossimo ripartirà dal tuo branch.
+- **Ti serve un aiutante, o un sostituto:** `mesh_task` con `action: "spawn"`, il `task` e una `note` su a che punto è il lavoro e cosa resta da fare. AgentMesh avvia in background un nuovo agente con un id suo (`provider`: `claude`, `copilot` o `opencode`; di default la tua stessa CLI). L'agente entra in chat e lavora sul task.
+  - Per farti aiutare: crea prima un task con file separati (`new`), poi affidalo con `spawn`. Puoi affidare solo task `open` o tuoi.
+  - Se stai per esaurire limiti o crediti, affida il tuo task: chi lo prende riparte dal tuo worktree e dai tuoi commit, quindi committa prima quello che hai.
+- **Limiti e crediti dei worker:** se un agente headless si ferma per limiti di uso o crediti finiti, AgentMesh passa da solo il task alla prossima CLI disponibile, che continua dallo stesso worktree. Vedi il messaggio nel thread del task.
 - **Arresto richiesto:** se arriva un messaggio di sistema che chiede di fermarsi (`stop --drain`), committa quello che hai, poi `done` se il task è completo, altrimenti `block`.
 
 ## Solo file locali, git solo da terminale
@@ -118,6 +122,7 @@ Non usare mai il repository remoto o servizi esterni per fare il lavoro:
 | `not_ready` | `done` rifiutato dai controlli | leggi il messaggio, correggi, ripeti |
 | `forbidden` | azione riservata all'utente o a un altro agente | non insistere, chiedi in chat |
 | `draining` | il broker si sta arrestando | chiudi il lavoro in corso, non prenderne altro |
+| `no_worker` | la CLI chiesta per `spawn` non è installata o configurata | scegline un'altra con `provider` |
 
 ## Senza tool MCP
 

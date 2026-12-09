@@ -1,9 +1,9 @@
 //! Worker gestiti: avvio quando un task passa a running, supervisione (stdin, stdout, timeout)
 //! ed esito; terminazione dell'intero albero di processi tramite il Job Object.
 
-use super::{Shared, State, Who, messages, tasks};
+use super::{ApiError, Res, Shared, State, Who, admin, err, messages, tasks};
 use crate::model::MAX_TEXT;
-use crate::task::{self, RUNNING, Task};
+use crate::task::{self, LEASED, OPEN, RUNNING, Task};
 use crate::win::{self, Job};
 use crate::worker::{self, AgentConfig};
 use serde_json::{Value, json};
@@ -21,12 +21,29 @@ const MAX_LOGS: usize = 100;
 pub(super) struct Worker {
     job: Arc<Job>,
     pid: u32,
+    pub(super) agent: String,
 }
 
-/// Avvia il worker dell'agente, se ne ha uno in agentmesh.toml. Restituisce una nota per chi ha
-/// fatto la richiesta; un avvio fallito blocca il task con il motivo.
+/// Config del worker dell'agente: la sua voce in agentmesh.toml oppure, per un aiutante creato
+/// con `task spawn`, quella della sua CLI. None per un agente MCP.
+fn config_for(shared: &Shared, agent: &str) -> Result<Option<AgentConfig>, String> {
+    if let Some(c) = worker::agent_config(&shared.repo, agent)? {
+        return Ok(Some(c));
+    }
+    let provider = {
+        let st = State::lock(shared);
+        if !st.spawned.contains(agent) {
+            return Ok(None);
+        }
+        admin::provider_of(&st, agent).unwrap_or_default()
+    };
+    worker::provider_config(&shared.repo, &provider).map(Some)
+}
+
+/// Avvia il worker dell'agente, se ne ha uno. Restituisce una nota per chi ha fatto la
+/// richiesta; un avvio fallito blocca il task con il motivo.
 pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<String> {
-    let launched = match worker::agent_config(&shared.repo, agent) {
+    let launched = match config_for(shared, agent) {
         Ok(None) => return None,
         Ok(Some(cfg)) => launch(shared, t, agent, &cfg).map(|pid| (pid, cfg.timeout_s())),
         Err(m) => Err(m),
@@ -56,9 +73,9 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     let log_path = logs.join(format!("{}-{}.log", t.id, State::lock(shared).log.last_seq()));
     let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
     let argv = worker::expand(&cfg.worker, &wt, &t.id, agent);
-    let (child, job) = worker::spawn(&argv, &wt, log)?;
+    let (child, job) = worker::spawn(&argv, &wt, log, agent)?;
     let (pid, job) = (child.id(), Arc::new(job));
-    State::lock(shared).workers.insert(t.id.clone(), Worker { job: Arc::clone(&job), pid });
+    State::lock(shared).workers.insert(t.id.clone(), Worker { job: Arc::clone(&job), pid, agent: agent.to_string() });
     let sh = Arc::clone(shared);
     let (id, a, timeout) = (t.id.clone(), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
     std::thread::spawn(move || supervise(sh, id, a, child, job, prompt, timeout, log_path));
@@ -129,7 +146,14 @@ fn supervise(
             st.workers.remove(&id);
         }
     }
-    let outcome = if !finished {
+    // Limiti o crediti esauriti: lo dicono l'output o lo stderr (nel log).
+    let limited = (!finished || code != Some(0)) && {
+        let log_text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&tail_chars(&log_text, 8192))
+    };
+    let outcome = if limited {
+        Err(format!("limite di uso o crediti esauriti; log: {}", log.display()))
+    } else if !finished {
         Err(format!("worker interrotto dopo il timeout di {}s; log: {}", timeout.as_secs(), log.display()))
     } else if code != Some(0) {
         let code = code.map_or("sconosciuto".to_string(), |c| c.to_string());
@@ -138,6 +162,9 @@ fn supervise(
         Ok(())
     };
     finish(&shared, &id, &agent, output.trim(), outcome);
+    if limited {
+        failover(&shared, &id, &agent);
+    }
 }
 
 /// Pubblica l'output nel thread del task e porta il task in review (con gli stessi controlli di
@@ -179,6 +206,121 @@ fn tail_chars(s: &str, max: usize) -> String {
         start += 1;
     }
     format!("[...] {}", &s[start..])
+}
+
+/// `task spawn`: affida il task a un nuovo agente headless (aiutante o sostituto) della CLI
+/// scelta, con un id nuovo; entra in chat con quell'id e riparte dal worktree del task.
+/// Un agente può farlo per un task open o per il proprio; l'utente per qualsiasi task attivo.
+pub(super) fn spawn(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
+    let t = {
+        let st = State::lock(shared);
+        tasks::get(&st, req)?
+    };
+    if t.state != OPEN {
+        tasks_require_leased(&t)?;
+        let holder = t.assignee.clone().unwrap_or_default();
+        match who {
+            Who::Agent(a) if *a != holder => {
+                return Err(err("forbidden", format!("{} è di {holder}: puoi affidare solo task open o tuoi", t.id)));
+            }
+            Who::User if req["confirm"] != Value::Bool(true) && State::lock(shared).sessions.contains_key(&holder) => {
+                return Err(err(
+                    "needs_confirmation",
+                    format!("{holder} è ancora connesso: confermi che si è fermato? Ripeti con --yes"),
+                ));
+            }
+            _ => {}
+        }
+    }
+    let provider = match req["provider"].as_str().filter(|p| !p.is_empty()) {
+        Some(p) => p.to_string(),
+        // Un agente chiama di default un'altra istanza della propria CLI.
+        None => match who {
+            Who::Agent(a) => admin::provider_of(&State::lock(shared), a).unwrap_or_default(),
+            Who::User => worker::failover_order(&shared.repo).into_iter().next().unwrap_or_default(),
+        },
+    };
+    let note = req["note"].as_str().unwrap_or("").trim().to_string();
+    let from = match who {
+        Who::Agent(a) => a.clone(),
+        Who::User => "l'utente".into(),
+    };
+    hand_to_helper(shared, &t, &provider, &format!("chiesto da {from}"), &note)
+}
+
+fn tasks_require_leased(t: &Task) -> Result<(), ApiError> {
+    if LEASED.contains(&t.state.as_str()) {
+        Ok(())
+    } else {
+        Err(err("bad_state", format!("{} è {}: si affidano solo task open, claimed, running o blocked", t.id, t.state)))
+    }
+}
+
+/// Crea l'aiutante della CLI `provider` e gli passa il task.
+fn hand_to_helper(shared: &Arc<Shared>, t: &Task, provider: &str, why: &str, note: &str) -> Res {
+    worker::available(&shared.repo, provider).map_err(|m| err("no_worker", m))?;
+    let helper = {
+        let mut st = State::lock(shared);
+        if st.draining {
+            return Err(err("draining", "arresto in corso (stop --drain): niente nuovi agenti"));
+        }
+        let (id, _, _) = admin::auto_id(&mut st, shared, provider)?;
+        st.spawned.insert(id.clone());
+        id
+    };
+    let mut text = match &t.assignee {
+        Some(prev) => format!("{} passa da {prev} a {helper} ({why}).", t.id),
+        None => format!("{} affidato al nuovo agente {helper} ({why}).", t.id),
+    };
+    if !note.is_empty() {
+        text += &format!(" Nota: {note}");
+    }
+    if t.assignee.is_some() {
+        text += " Il lavoro già fatto è nel worktree e nel branch del task: riparti da lì.";
+    }
+    let mut v = tasks::hand_over(shared, t, &helper, text)?;
+    v["agent"] = json!(helper);
+    Ok(v)
+}
+
+/// Dopo un worker fermato da limiti o crediti: il task passa alla prossima CLI di `failover`
+/// che non li ha già esauriti su questo task e che è installata.
+fn failover(shared: &Arc<Shared>, id: &str, agent: &str) {
+    let (t, tried) = {
+        let mut st = State::lock(shared);
+        let Ok(t) = tasks::get(&st, &json!({"task": id})) else { return };
+        let provider = admin::provider_of(&st, agent).unwrap_or_default();
+        let tried = st.exhausted.entry(id.to_string()).or_default();
+        if !tried.contains(&provider) {
+            tried.push(provider);
+        }
+        (t, tried.clone())
+    };
+    // Solo se il task è ancora fermo per questo motivo e di questo agente.
+    if t.state != task::BLOCKED || t.assignee.as_deref() != Some(agent) {
+        return;
+    }
+    let next = worker::failover_order(&shared.repo)
+        .into_iter()
+        .filter(|p| !tried.contains(p))
+        .find(|p| worker::available(&shared.repo, p).is_ok());
+    let outcome = match &next {
+        Some(p) => hand_to_helper(shared, &t, p, &format!("{agent} ha esaurito limiti o crediti"), "")
+            .map(|v| {
+                format!("{id}: {agent} ha esaurito limiti o crediti, continua {}", v["agent"].as_str().unwrap_or("?"))
+            })
+            .unwrap_or_else(|e| format!("{id}: passaggio a {p} non riuscito: {}", e.message)),
+        None => format!(
+            "{id}: {agent} ha esaurito limiti o crediti e nessun'altra CLI di failover è disponibile; \
+il task resta bloccato (task spawn {id} --to <cli> quando torna disponibile)"
+        ),
+    };
+    let mut st = State::lock(shared);
+    let _ = st.append(shared, "chat", crate::model::SYSTEM, |e| {
+        e.room = Some(id.to_string());
+        e.to = vec![crate::model::USER.to_string()];
+        e.body = json!({"text": outcome});
+    });
 }
 
 /// Assegna i task open agli agenti `auto_start` liberi, in un thread per non rallentare chi
@@ -228,8 +370,10 @@ pub(super) fn terminate(st: &State, id: &str) -> Result<(), String> {
 }
 
 /// Per `agents`: modalità dell'agente e flag pericolosi del suo worker.
-pub(super) fn describe(shared: &Shared, agent: &str) -> Value {
+/// Chiamata con lo stato bloccato: chi è un aiutante lo dice `helper`.
+pub(super) fn describe(shared: &Shared, agent: &str, helper: bool) -> Value {
     match worker::agent_config(&shared.repo, agent) {
+        Ok(None) if helper => json!({"mode": "helper"}),
         Ok(Some(cfg)) => json!({"mode": "worker", "allow_all": cfg.allow_all_flags(), "auto_start": cfg.auto_start}),
         Ok(None) => json!({"mode": "mcp"}),
         Err(m) => json!({"mode": "config_error", "error": m}),

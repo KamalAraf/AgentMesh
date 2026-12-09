@@ -43,6 +43,9 @@ Uso: AgentMesh.exe <comando> [opzioni]
   task block <task> <motivo> [--agent ID]     ferma il lavoro (poi retry o release)
   task release <task> [--agent ID | --force [--yes]]
                                        libera la lease (l'utente con --force)
+  task spawn <task> [--to <cli>] [--note T] [--yes]
+                                       affida il task a un nuovo agente headless della CLI (claude,
+                                       copilot, opencode) che riparte dal suo worktree
   task cancel <task>                   annulla il task (solo l'utente)
   review <task> approve|changes <nota> [--agent ID]
                                        verdetto di review (reviewer diverso dall'assegnatario)
@@ -50,7 +53,7 @@ Uso: AgentMesh.exe <comando> [opzioni]
   merge apply [--yes]                  applica il preview sul branch base (mai push)
   version                              versione
 
-Il broker è uno per repository git e non si avvia mai da solo.";
+Il broker è uno per repository git; lo riavvia da solo solo il bridge MCP di un progetto già usato.";
 
 /// Opzioni che prendono un valore.
 const VALUE_FLAGS: &[&str] = &[
@@ -68,6 +71,8 @@ const VALUE_FLAGS: &[&str] = &[
     "depends",
     "done-when",
     "reviewer",
+    "to",
+    "note",
 ];
 
 struct Args {

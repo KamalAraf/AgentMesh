@@ -18,7 +18,7 @@ use crate::task::Task;
 use crate::win;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,6 +74,10 @@ struct State {
     workers: HashMap<String, workers::Worker>,
     /// Id assegnati da `agent_auto` in attesa che il bridge apra la sessione.
     reserved: HashMap<String, Instant>,
+    /// Aiutanti headless creati con `task spawn`: il loro worker è quello della loro CLI.
+    spawned: HashSet<String>,
+    /// CLI che hanno già esaurito limiti o crediti su un task: il failover non le riprova.
+    exhausted: HashMap<String, Vec<String>>,
 }
 
 struct Shared {
@@ -258,6 +262,8 @@ pub fn run(repo: Repo) -> Result<(), String> {
         draining: false,
         workers: HashMap::new(),
         reserved: HashMap::new(),
+        spawned: HashSet::new(),
+        exhausted: HashMap::new(),
     };
     for e in &replay {
         st.note_event(e);

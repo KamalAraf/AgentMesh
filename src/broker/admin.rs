@@ -79,7 +79,7 @@ pub(super) fn agents(shared: &Shared) -> Value {
                 "online": st.sessions.contains_key(id),
                 "cursor": st.persisted.cursors.get(id),
                 "rooms": a.subs.iter().map(|s| s.room.clone()).collect::<Vec<_>>(),
-                "worker": workers::describe(shared, id),
+                "worker": workers::describe(shared, id, st.spawned.contains(id)),
             })
         })
         .collect();
@@ -146,15 +146,23 @@ fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result
 pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
     let provider = valid_provider(req)?;
     let mut st = State::lock(shared);
+    let (id, token, created) = auto_id(&mut st, shared, provider)?;
+    // L'id va a una sessione interattiva: non è più un aiutante con worker.
+    st.spawned.remove(&id);
+    Ok(json!({"agent": id, "token": token, "created": created}))
+}
+
+/// Il primo `<provider>-N` registrato, non connesso, senza worker vivo né riservato; altrimenti
+/// uno nuovo. Lo riserva (finché la sessione non si apre) e restituisce id, token e se è nuovo.
+pub(super) fn auto_id(st: &mut State, shared: &Shared, provider: &str) -> Result<(String, String, bool), ApiError> {
     st.reserved.retain(|_, at| at.elapsed() < RESERVATION);
     let prefix = format!("{provider}-");
     let mut numbers: Vec<u64> =
         st.agents.keys().filter_map(|id| id.strip_prefix(&prefix)?.parse().ok()).filter(|n| *n > 0).collect();
     numbers.sort_unstable();
-    let free = numbers
-        .iter()
-        .map(|n| format!("{prefix}{n}"))
-        .find(|id| !st.sessions.contains_key(id) && !st.reserved.contains_key(id));
+    let free = numbers.iter().map(|n| format!("{prefix}{n}")).find(|id| {
+        !st.sessions.contains_key(id) && !st.reserved.contains_key(id) && !st.workers.values().any(|w| w.agent == *id)
+    });
     let (id, token, created) = match free {
         Some(id) => {
             let token =
@@ -164,12 +172,16 @@ pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
         None => {
             let id = format!("{prefix}{}", numbers.last().copied().unwrap_or(0) + 1);
             model::validate_agent_id(&id).map_err(|m| err("bad_agent_id", m))?;
-            let (token, _) = register(&mut st, shared, &id, provider)?;
+            let (token, _) = register(st, shared, &id, provider)?;
             (id, token, true)
         }
     };
     st.reserved.insert(id.clone(), Instant::now());
-    Ok(json!({"agent": id, "token": token, "created": created}))
+    Ok((id, token, created))
+}
+
+pub(super) fn provider_of(st: &State, agent: &str) -> Option<String> {
+    st.agents.get(agent).map(|a| a.provider.clone())
 }
 
 /// Arresto. Con task running: senza opzioni rifiuta, `force` li blocca (worktree e lease

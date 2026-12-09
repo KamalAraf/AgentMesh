@@ -4,13 +4,16 @@
 use crate::client::{self, Client, ClientError, Ident};
 use crate::repo::Repo;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Write};
 use std::sync::{Arc, Mutex};
 
 /// Versioni del protocollo MCP note; si risponde con quella del client se è tra queste.
 const KNOWN_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_STDIN_LINE: usize = 1024 * 1024;
+/// Chiavi di `_meta` con cui un client che condivide un server MCP tra più sessioni (il servizio
+/// di OpenCode) dice da quale sessione arriva la chiamata: ogni sessione ha il suo id AgentMesh.
+const SESSION_META: &[&str] = &["ai.opencode/sessionID"];
 
 /// Regole per gli agenti: stesse parole nel campo `instructions`, in `AgentMesh.exe instructions`
 /// e (in forma breve) nelle descrizioni dei tool, perché non tutti i client passano `instructions`.
@@ -76,18 +79,20 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_task",
-            "description": "Task condivisi di AgentMesh. Azioni: list (tutti i task), show (dettaglio), new (crea: title e paths obbligatori), claim (prendi un task open: il broker crea il tuo worktree e branch e ti dice dove lavorare), done (consegna per la review: servono commit nel worktree, solo sui file del task, a nome dell'utente e senza co-autori AI), block (fermati con reason), retry (riprendi un tuo task bloccato), release (lascia un tuo task bloccato a chi lo vuole). Un solo task attivo per agente; lavora solo nel worktree del task.",
+            "description": "Task condivisi di AgentMesh. Azioni: list (tutti i task), show (dettaglio), new (crea: title e paths obbligatori), claim (prendi un task open: il broker crea il tuo worktree e branch e ti dice dove lavorare), done (consegna per la review: servono commit nel worktree, solo sui file del task, a nome dell'utente e senza co-autori AI), block (fermati con reason), retry (riprendi un tuo task bloccato), release (lascia un tuo task bloccato a chi lo vuole), spawn (affida un task open, o il tuo, a un nuovo agente headless: un aiutante o un sostituto se stai per finire limiti o crediti; entra in chat con un id suo e riparte dal worktree del task). Un solo task attivo per agente; lavora solo nel worktree del task.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "show", "new", "claim", "done", "block", "retry", "release"]},
+                    "action": {"type": "string", "enum": ["list", "show", "new", "claim", "done", "block", "retry", "release", "spawn"]},
                     "task": {"type": "string", "description": "Id del task, per esempio task-3 (tutte le azioni tranne list e new)."},
                     "title": {"type": "string", "description": "new: cosa va fatto."},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "new: file o cartelle che il task può modificare, relativi alla radice del repository."},
                     "depends_on": {"type": "array", "items": {"type": "string"}, "description": "new: task da integrare prima di questo."},
                     "done_when": {"type": "string", "description": "new: criterio di completamento verificabile."},
                     "reviewer": {"type": "string", "description": "new: agente che farà la review (diverso dall'assegnatario)."},
-                    "reason": {"type": "string", "description": "block: perché ti fermi."}
+                    "reason": {"type": "string", "description": "block: perché ti fermi."},
+                    "provider": {"type": "string", "description": "spawn: CLI dell'aiutante (claude, copilot, opencode); default la tua."},
+                    "note": {"type": "string", "description": "spawn: a che punto è il lavoro e cosa resta da fare, per chi continua."}
                 },
                 "required": ["action"]
             }
@@ -164,6 +169,9 @@ fn format_task(v: &Value, action: &str) -> String {
         "show" => crate::chat::task_card(&v["task"]),
         _ => crate::chat::task_line(&v["task"]),
     };
+    if let Some(a) = v["agent"].as_str() {
+        out += &format!("\naffidato a {a}: lavora in background ed è in chat con questo id");
+    }
     if let Some(w) = v["worktree"].as_str() {
         out += &format!(
             "
@@ -179,13 +187,20 @@ avviso: {w}"
     out
 }
 
+/// Una sessione del client: il suo id AgentMesh e la connessione di sessione al broker.
+struct Identity {
+    agent: String,
+    session: Option<Client>,
+}
+
 struct Bridge {
     repo: Result<Repo, String>,
-    /// Vuoto finché il broker non assegna un id automatico (`provider`).
-    agent: String,
+    /// Id esplicito (`--agent` o `AGENTMESH_AGENT`): vale per tutte le sessioni.
+    fixed: Option<String>,
     provider: Option<String>,
     announced: Option<crate::identity::BridgeFile>,
-    session: Option<Client>,
+    /// Per sessione del client (chiave da `_meta`, vuota se il client non la indica).
+    ids: HashMap<String, Identity>,
     out: Arc<Mutex<io::Stdout>>,
     cancelled: Arc<Mutex<HashSet<String>>>,
 }
@@ -216,19 +231,43 @@ fn connect(repo: &Repo, agent: &str, session: bool) -> Result<Client, ClientErro
 }
 
 impl Bridge {
-    /// Chiamata sulla connessione di sessione, riaperta se il broker è stato riavviato.
-    fn call(&mut self, req: Value) -> Result<Value, ClientError> {
-        let repo = self.repo.clone().map_err(ClientError::Io)?;
-        if self.agent.is_empty() {
-            self.resolve(&repo)?;
+    fn session_key(&self, params: &Value) -> String {
+        if self.fixed.is_some() {
+            return String::new();
         }
+        SESSION_META.iter().find_map(|k| params["_meta"][k].as_str()).unwrap_or("").to_string()
+    }
+
+    /// Id della sessione `key`: quello fisso, oppure uno assegnato dal broker alla prima chiamata.
+    fn agent_for(&mut self, key: &str) -> Result<String, ClientError> {
+        if let Some(i) = self.ids.get(key) {
+            return Ok(i.agent.clone());
+        }
+        let repo = self.repo.clone().map_err(ClientError::Io)?;
+        let agent = match &self.fixed {
+            Some(a) => a.clone(),
+            None => self.resolve(&repo)?,
+        };
+        // Il file per l'hook Stop: un id per bridge (i client con hook hanno una sessione per bridge).
+        if self.announced.is_none() {
+            self.announced = crate::identity::BridgeFile::write(&repo, &agent);
+        }
+        self.ids.insert(key.to_string(), Identity { agent: agent.clone(), session: None });
+        Ok(agent)
+    }
+
+    /// Chiamata sulla connessione di sessione, riaperta se il broker è stato riavviato.
+    fn call(&mut self, key: &str, req: Value) -> Result<Value, ClientError> {
+        let repo = self.repo.clone().map_err(ClientError::Io)?;
+        let agent = self.agent_for(key)?;
+        let ident = self.ids.get_mut(key).expect("identità appena registrata");
         for attempt in 0..2 {
-            if self.session.is_none() {
-                self.session = Some(connect(&repo, &self.agent, true)?);
+            if ident.session.is_none() {
+                ident.session = Some(connect(&repo, &agent, true)?);
             }
-            match self.session.as_mut().map(|c| c.call(req.clone())) {
+            match ident.session.as_mut().map(|c| c.call(req.clone())) {
                 Some(Err(ClientError::Io(e))) => {
-                    self.session = None;
+                    ident.session = None;
                     if attempt == 1 {
                         return Err(ClientError::Io(e));
                     }
@@ -242,18 +281,15 @@ impl Bridge {
 
     /// Id automatico dal broker, che si avvia da solo nei progetti già usati con AgentMesh
     /// (`.agentmesh/events.jsonl` esiste): altrove serve un `agentmesh start` esplicito.
-    fn resolve(&mut self, repo: &Repo) -> Result<(), ClientError> {
+    fn resolve(&self, repo: &Repo) -> Result<String, ClientError> {
         let provider = self.provider.clone().unwrap_or_default();
-        let id = match crate::identity::assign(repo, &provider) {
+        match crate::identity::assign(repo, &provider) {
             Err(ClientError::Offline) if repo.dir.join("events.jsonl").exists() => {
                 crate::cli::start_detached(repo).map_err(ClientError::Io)?;
-                crate::identity::assign(repo, &provider)?
+                crate::identity::assign(repo, &provider)
             }
-            other => other?,
-        };
-        self.announced = crate::identity::BridgeFile::write(repo, &id);
-        self.agent = id;
-        Ok(())
+            other => other,
+        }
     }
 
     fn handle(&mut self, msg: Value) {
@@ -273,13 +309,16 @@ impl Bridge {
             "initialize" => {
                 let asked = params["protocolVersion"].as_str().unwrap_or("");
                 let version = if KNOWN_VERSIONS.contains(&asked) { asked } else { KNOWN_VERSIONS[0] };
-                // Si registra subito la presenza, se il broker è attivo.
-                let _ = self.call(json!({"op": "status"}));
+                // Con un id fisso la presenza si registra subito; un id automatico nasce alla prima
+                // chiamata, perché un server condiviso da più sessioni non sa ancora per chi.
+                if self.fixed.is_some() {
+                    let _ = self.call("", json!({"op": "status"}));
+                }
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "agentmesh", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": agent_rules(if self.agent.is_empty() { "<id assegnato alla prima chiamata>" } else { &self.agent }),
+                    "instructions": agent_rules(self.fixed.as_deref().unwrap_or("<id assegnato alla prima chiamata>")),
                 }))
             }
             "ping" => Ok(json!({})),
@@ -287,11 +326,18 @@ impl Bridge {
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("").to_string();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let key = self.session_key(&params);
                 if name == "mesh_wait" {
-                    self.spawn_wait(id, args);
-                    return;
+                    match self.agent_for(&key) {
+                        Ok(agent) => {
+                            self.spawn_wait(id, args, agent);
+                            return;
+                        }
+                        Err(e) => Ok(tool_result(explain(&e), true)),
+                    }
+                } else {
+                    Ok(self.call_tool(&key, &name, &args))
                 }
-                Ok(self.call_tool(&name, &args))
             }
             _ => Err((-32601, format!("metodo sconosciuto: {method}"))),
         };
@@ -302,7 +348,7 @@ impl Bridge {
         send(&self.out, &resp);
     }
 
-    fn call_tool(&mut self, name: &str, args: &Value) -> Value {
+    fn call_tool(&mut self, key: &str, name: &str, args: &Value) -> Value {
         let req = match name {
             "mesh_inbox" => {
                 let mut r = json!({"op": "inbox"});
@@ -331,7 +377,18 @@ impl Bridge {
             }
             "mesh_task" => {
                 let mut r = json!({"op": "task"});
-                for k in ["action", "task", "title", "paths", "depends_on", "done_when", "reviewer", "reason"] {
+                for k in [
+                    "action",
+                    "task",
+                    "title",
+                    "paths",
+                    "depends_on",
+                    "done_when",
+                    "reviewer",
+                    "reason",
+                    "provider",
+                    "note",
+                ] {
                     if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         r[k] = v.clone();
                     }
@@ -340,10 +397,12 @@ impl Bridge {
             }
             other => return tool_result(format!("tool sconosciuto: {other}"), true),
         };
-        match self.call(req) {
+        let result = self.call(key, req);
+        let me = self.ids.get(key).map(|i| i.agent.clone()).unwrap_or_default();
+        match result {
             Ok(v) => tool_result(
                 match name {
-                    "mesh_inbox" => format_messages(&v, &self.agent),
+                    "mesh_inbox" => format_messages(&v, &me),
                     "mesh_task" | "mesh_review" => format_task(&v, args["action"].as_str().unwrap_or("")),
                     "mesh_say" => {
                         let to: Vec<&str> = v["to"]
@@ -369,7 +428,7 @@ impl Bridge {
                                 a["id"].as_str().unwrap_or(""),
                                 a["provider"].as_str().unwrap_or(""),
                                 if a["online"] == Value::Bool(true) { "online" } else { "offline" },
-                                if a["id"] == self.agent.as_str() { " <- sei tu" } else { "" }
+                                if a["id"] == me.as_str() { " <- sei tu" } else { "" }
                             )
                         })
                         .collect::<Vec<_>>()
@@ -384,8 +443,8 @@ impl Bridge {
     /// mesh_wait in un thread con una connessione propria: le altre richieste non si bloccano.
     /// Si aspetta in modalità peek e si consumano i messaggi solo se la richiesta non è stata
     /// annullata, così un messaggio non risulta mai "presented" senza essere arrivato al modello.
-    fn spawn_wait(&self, id: Value, args: Value) {
-        let (out, cancelled, agent) = (Arc::clone(&self.out), Arc::clone(&self.cancelled), self.agent.clone());
+    fn spawn_wait(&self, id: Value, args: Value, agent: String) {
+        let (out, cancelled) = (Arc::clone(&self.out), Arc::clone(&self.cancelled));
         let repo = self.repo.clone();
         std::thread::spawn(move || {
             let timeout = args["timeout_s"].as_u64().unwrap_or(30).clamp(1, 120);
@@ -420,10 +479,10 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
     }
     let mut bridge = Bridge {
         repo,
-        agent: agent.unwrap_or_default(),
+        fixed: agent,
         provider,
         announced: None,
-        session: None,
+        ids: HashMap::new(),
         out: Arc::new(Mutex::new(io::stdout())),
         cancelled: Arc::new(Mutex::new(HashSet::new())),
     };

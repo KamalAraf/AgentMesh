@@ -25,6 +25,7 @@ pub(super) fn handle(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         "retry" => retry(shared, who, req),
         "release" => release(shared, who, req),
         "cancel" => cancel(shared, who, req),
+        "spawn" => workers::spawn(shared, who, req),
         other => Err(err("bad_request", format!("azione sconosciuta: '{other}'"))),
     };
     // Un task nuovo o liberato, o un agente di nuovo libero: i worker auto_start ci provano.
@@ -45,6 +46,27 @@ pub(super) fn block_by_system(shared: &Shared, id: &str, agent: &str, reason: &s
     t.reason = Some(reason.to_string());
     let text = format!("{} bloccato: {reason}. Riprendi con `task retry {}`", t.id, t.id);
     let _ = record(&mut st, shared, SYSTEM, "block", &t, vec![agent.to_string()], text);
+}
+
+/// Il task passa a `to` dal punto in cui è: worktree e branch restano, l'eventuale worker del
+/// vecchio assegnatario viene fermato. `text` arriva a `to` prima del claim (e quindi nel suo prompt).
+pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: String) -> Res {
+    {
+        let mut st = State::lock(shared);
+        unchanged(&st, before)?;
+        let mut t = before.clone();
+        if t.state != OPEN {
+            require_state(&t, LEASED, "spawn")?;
+            workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+            t.state = OPEN.into();
+            t.assignee = None;
+            t.reason = None;
+        }
+        let mut notify = vec![to.to_string()];
+        notify.extend(before.assignee.clone().filter(|a| a != to));
+        record(&mut st, shared, SYSTEM, "handoff", &t, notify, text)?;
+    }
+    claim(shared, &Who::Agent(to.to_string()), &json!({"task": before.id}))
 }
 
 /// Registra una transizione: l'evento porta la fotografia completa del task.

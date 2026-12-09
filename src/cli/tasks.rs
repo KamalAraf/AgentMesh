@@ -28,7 +28,7 @@ pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
 fn request(a: &Args) -> Result<(String, Value), Fail> {
     let Some(action) = a.pos.first().cloned() else {
         return Err(Fail::Usage(
-            "task: manca l'azione (new, list, show, claim, done, block, retry, release, cancel)".into(),
+            "task: manca l'azione (new, list, show, claim, done, block, retry, release, spawn, cancel)".into(),
         ));
     };
     let rest = &a.pos[1..];
@@ -58,6 +58,15 @@ fn request(a: &Args) -> Result<(String, Value), Fail> {
             req["force"] = json!(a.has("force"));
             req["confirm"] = json!(a.has("yes"));
         }
+        "spawn" => {
+            req["task"] = json!(id()?);
+            for (flag, key) in [("to", "provider"), ("note", "note")] {
+                if let Some(v) = a.get(flag) {
+                    req[key] = json!(v);
+                }
+            }
+            req["confirm"] = json!(a.has("yes"));
+        }
         other => return Err(Fail::Usage(format!("task: azione sconosciuta '{other}'"))),
     }
     Ok((action, req))
@@ -76,6 +85,9 @@ fn print_result(action: &str, v: &Value) {
         }
         "show" => println!("{}", chat::task_card(&v["task"])),
         _ => println!("{}", chat::task_line(&v["task"])),
+    }
+    if let Some(a) = v["agent"].as_str() {
+        println!("  affidato a {a} (headless, in chat con questo id)");
     }
     if let Some(w) = v["worktree"].as_str() {
         println!("  worktree:  {w}");

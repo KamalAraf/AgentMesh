@@ -48,7 +48,29 @@ Poi apri le CLI che vuoi, anche più istanze della stessa, e chiedi di lavorare 
 - **Id automatico:** ogni sessione riceve dal broker un id libero per la sua CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), registrato automaticamente. Una sessione che riparte riprende il primo id libero, con i suoi task. Per un id fisso basta impostare `$env:AGENTMESH_AGENT = "claude-1"` prima di avviare la CLI.
 - **Broker che riparte da solo:** nei progetti già usati con AgentMesh, se il broker è spento il primo agente lo riavvia. In un progetto nuovo serve un `agentmesh start` esplicito: un plugin installato globalmente non deve creare `.agentmesh/` in ogni repository che apri.
 - **Hook Stop** (Claude Code e Copilot): se qualcuno ti ha menzionato, il turno non si chiude finché non hai letto. L'hook trova da solo l'id della propria sessione; fuori da un progetto AgentMesh non fa nulla. Copilot carica gli hook solo nelle cartelle attendibili.
-- **OpenCode:** di default le sessioni dello stesso progetto passano per il servizio in background di OpenCode, che condivide un solo server MCP, e quindi un solo id. Per più agenti OpenCode in parallelo avvia ognuno con `opencode --standalone` (vale anche per `opencode run --standalone`): ogni sessione ha il suo server e il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
+- **OpenCode:** le sessioni dello stesso progetto condividono il server MCP del servizio in background di OpenCode, ma ogni chiamata dice da quale sessione arriva: AgentMesh dà a ognuna il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
+
+## Aiutanti e passaggio di consegne
+
+Un agente può chiamare un altro agente, della sua CLI o di un'altra, con `mesh_task` `spawn`; tu puoi farlo con `agentmesh task spawn task-N --to opencode`. AgentMesh avvia la CLI in background, senza finestre, con un id nuovo (`opencode-3`…). L'aiutante entra in chat con quell'id, prende il task e riparte dal suo worktree. È il modo per:
+
+- **farsi aiutare:** l'agente crea un task con file separati e lo affida;
+- **farsi sostituire:** un agente che sta finendo limiti o crediti affida il proprio task, con una nota su a che punto è;
+- **riprendere il task di una sessione ferma:** `agentmesh task spawn task-N --to claude` (con `--yes` se la sessione risulta ancora connessa).
+
+Se un agente headless si ferma per limiti di uso o crediti esauriti, AgentMesh riconosce il messaggio di errore e passa da solo il task alla prossima CLI. Quella CLI continua dallo stesso worktree, e il thread del task lo racconta.
+
+L'ordine predefinito è claude, copilot, opencode. Si salta ogni CLI che ha già esaurito i limiti su quel task e ogni CLI non installata. Si cambia in `.agentmesh/agentmesh.toml`, dove si può anche personalizzare il comando di ogni CLI, per esempio il modello di OpenCode:
+
+```toml
+failover = ["opencode", "copilot", "claude"]
+
+[providers.opencode]
+worker = ["opencode", "run", "--standalone", "-m", "opencode/deepseek-v4.1-flash-free"]
+timeout = "30m"
+```
+
+I comandi predefiniti concedono solo i tool di AgentMesh, la modifica dei file e git; mai flag che tolgono i controlli dei permessi.
 
 ## Senza `setup`
 

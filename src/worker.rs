@@ -19,6 +19,49 @@ const ALLOW_ALL_FLAGS: &[&str] =
 
 const DEFAULT_DENY_PATHS: &[&str] = &[".env*", "*.pem", "*.key"];
 
+/// Worker predefiniti degli aiutanti: prompt da stdin, permessi limitati a MCP, file e git.
+const PRESETS: &[(&str, &[&str])] = &[
+    (
+        "claude",
+        &["claude", "-p", "--allowedTools", "mcp__plugin_agentmesh_agentmesh__*,Bash(git:*),Read,Write,Edit,Glob,Grep"],
+    ),
+    (
+        "copilot",
+        &[
+            "copilot",
+            "--no-color",
+            "--allow-tool",
+            "agentmesh",
+            "--allow-tool",
+            "write",
+            "--allow-tool",
+            "shell(git:*)",
+        ],
+    ),
+    // --standalone: un server OpenCode tutto suo, che eredita AGENTMESH_AGENT.
+    ("opencode", &["opencode", "run", "--standalone"]),
+];
+
+/// Frasi con cui le CLI segnalano limiti di uso o crediti finiti (confronto in minuscolo).
+const LIMIT_MARKERS: &[&str] = &[
+    "rate limit",
+    "rate_limit",
+    "ratelimit",
+    "usage limit",
+    "limit reached",
+    "limit exceeded",
+    "quota",
+    "out of credit",
+    "insufficient credit",
+    "credits exhausted",
+    "no credits",
+    "credit balance",
+    "too many requests",
+    "insufficient balance",
+    "billing",
+    "out of tokens",
+];
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -27,6 +70,12 @@ struct Config {
     deny_paths: Option<Vec<String>>,
     #[serde(default)]
     agents: BTreeMap<String, AgentConfig>,
+    /// Worker degli aiutanti creati con `task spawn`, per CLI; senza voce valgono i default.
+    #[serde(default)]
+    providers: BTreeMap<String, AgentConfig>,
+    /// CLI da provare, in ordine, quando un worker si ferma per limiti o crediti esauriti.
+    #[serde(default)]
+    failover: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -80,6 +129,36 @@ pub fn agent_config(repo: &Repo, agent: &str) -> Result<Option<AgentConfig>, Str
         Some(a) if a.worker.is_empty() => Err(format!("{}: worker di '{agent}' vuoto", path.display())),
         other => Ok(other.cloned()),
     }
+}
+
+/// Worker di un aiutante della CLI `provider`: `[providers.<cli>]` oppure il default.
+pub fn provider_config(repo: &Repo, provider: &str) -> Result<AgentConfig, String> {
+    if let Some(c) = load(repo)?.providers.remove(provider) {
+        return if c.worker.is_empty() { Err(format!("worker di [providers.{provider}] vuoto")) } else { Ok(c) };
+    }
+    let (_, argv) = PRESETS
+        .iter()
+        .find(|(p, _)| *p == provider)
+        .ok_or_else(|| format!("nessun worker per '{provider}': aggiungi [providers.{provider}] in agentmesh.toml"))?;
+    Ok(AgentConfig { worker: argv.iter().map(|a| a.to_string()).collect(), timeout: None, auto_start: false })
+}
+
+/// CLI per il failover, nell'ordine scelto (default: le tre con un preset).
+pub fn failover_order(repo: &Repo) -> Vec<String> {
+    load(repo).ok().and_then(|c| c.failover).unwrap_or_else(|| PRESETS.iter().map(|(p, _)| p.to_string()).collect())
+}
+
+/// La CLI dell'aiutante si può avviare? (config valida e programma trovato)
+pub fn available(repo: &Repo, provider: &str) -> Result<AgentConfig, String> {
+    let c = provider_config(repo, provider)?;
+    resolve_program(&c.worker[0])?;
+    Ok(c)
+}
+
+/// L'output di un worker fallito indica limiti di uso o crediti esauriti?
+pub fn looks_like_limit(text: &str) -> bool {
+    let t = text.to_lowercase();
+    LIMIT_MARKERS.iter().any(|m| t.contains(m))
 }
 
 /// Sostituisce i segnaposto argomento per argomento (nessuna shell, nessuna concatenazione).
@@ -152,6 +231,8 @@ Regole:\n\
 - Non leggere, copiare né committare file segreti ({deny}).\n\
 - Committa il lavoro con git in questo worktree, con l'identità git già configurata (non cambiarla) e senza \
 trailer Co-authored-by; aggiungi al messaggio il trailer `AgentMesh-Agent: {agent}`.\n\
+- Il worktree può contenere lavoro di chi aveva il task prima di te: guarda `git log` e `git status` e \
+continua da lì, senza rifare ciò che è già committato.\n\
 - Quando hai finito termina con un breve riepilogo: AgentMesh lo pubblica nel thread del task e manda il \
 lavoro in review. Se non riesci a completarlo, spiega perché e termina.\n",
         wt = worktree.display(),
@@ -167,7 +248,8 @@ lavoro in review. Se non riesci a completarlo, spiega perché e termina.\n",
 
 /// Avvia il worker sospeso, lo mette nel suo Job Object e solo dopo lo riprende: così ogni
 /// processo che genera resta nel job e si può terminare tutto l'albero.
-pub fn spawn(argv: &[String], cwd: &Path, log: File) -> Result<(Child, Job), String> {
+/// `AGENTMESH_AGENT` fa sì che il plugin AgentMesh della CLI entri in chat con l'id del worker.
+pub fn spawn(argv: &[String], cwd: &Path, log: File, agent: &str) -> Result<(Child, Job), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -177,6 +259,7 @@ pub fn spawn(argv: &[String], cwd: &Path, log: File) -> Result<(Child, Job), Str
         .args(&prefix)
         .args(&argv[1..])
         .current_dir(cwd)
+        .env(crate::identity::AGENT_ENV, agent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log)
@@ -238,5 +321,20 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             toml::from_str::<Config>("[agents.x]\nworker = [\"a\"]\nboh = 1\n").is_err(),
             "chiavi sconosciute rifiutate"
         );
+        let cfg: Config = toml::from_str(
+            "failover = [\"opencode\", \"claude\"]\n[providers.opencode]\nworker = [\"opencode\", \"run\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.failover.unwrap(), ["opencode", "claude"]);
+        assert_eq!(cfg.providers["opencode"].worker, ["opencode", "run"]);
+    }
+
+    #[test]
+    fn limit_messages_are_recognised() {
+        assert!(looks_like_limit("Error: 429 Too Many Requests"));
+        assert!(looks_like_limit("You've hit your usage limit. Resets at 5pm"));
+        assert!(looks_like_limit("Insufficient credits"));
+        assert!(!looks_like_limit("error: file not found"));
+        assert!(!looks_like_limit("AI Credits 0.64 (1m 30s)"), "il riepilogo normale di Copilot");
     }
 }

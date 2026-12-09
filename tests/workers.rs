@@ -133,3 +133,50 @@ fn timeout_and_cancel_kill_the_whole_worker() {
     assert_eq!(t["state"], "blocked");
     assert!(t["reason"].as_str().unwrap().contains("non trovato"), "{t}");
 }
+
+/// CLI finte per gli aiutanti: `alpha` si ferma come una CLI senza crediti (git stampa "quota"
+/// nel suo errore), `beta` committa e chiude.
+const HELPERS: &str = "failover = [\"alpha\", \"beta\"]\n\
+[providers.alpha]\nworker = [\"git\", \"quota-exceeded\"]\n\
+[providers.beta]\nworker = [\"git\", \"commit\", \"--allow-empty\", \"-m\", \"feat: continuo\\n\\nAgentMesh-Agent: beta-1\"]\n";
+
+#[test]
+fn out_of_credits_hands_the_task_to_the_next_cli() {
+    let r = setup("failover", HELPERS);
+    r.ok(&["task", "new", "Lavoro", "--paths", "src"]);
+    let v = r.json(&["task", "spawn", "task-1", "--to", "alpha", "--note", "parti da src/a.rs"]);
+    assert_eq!(v["agent"], "alpha-1");
+    let t = wait_state(&r, "task-1", "waiting_review");
+    assert_eq!(t["assignee"], "beta-1", "il task è passato alla CLI successiva");
+    let chat = thread_chat(&r, "task-1");
+    assert!(chat.iter().any(|m| m.contains("alpha-1 ha esaurito limiti o crediti, continua beta-1")), "{chat:?}");
+    let notes: Vec<String> = r
+        .events()
+        .into_iter()
+        .filter(|e| e["body"]["action"] == "handoff")
+        .map(|e| e["body"]["text"].as_str().unwrap().to_string())
+        .collect();
+    assert!(notes[0].contains("parti da src/a.rs") && notes[1].contains("riparti da lì"), "{notes:?}");
+    // l'aiutante entra nell'elenco degli agenti con la sua CLI
+    let agents = r.ok(&["agents"]);
+    assert!(agents.lines().any(|l| l.starts_with("beta-1") && l.contains("helper")), "{agents}");
+}
+
+#[test]
+fn spawn_respects_who_holds_the_task() {
+    let r = setup("spawnrules", HELPERS);
+    for a in ["mcp-1", "mcp-2"] {
+        r.ok(&["add", a, "--provider", "beta"]);
+    }
+    r.ok(&["task", "new", "Lavoro", "--paths", "src"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "mcp-1"]);
+    let e = r.err(&["task", "spawn", "task-1", "--agent", "mcp-2"]);
+    assert!(e.contains("puoi affidare solo task open o tuoi"), "{e}");
+    let e = r.err(&["task", "spawn", "task-1", "--to", "gamma"]);
+    assert!(e.contains("[providers.gamma]"), "{e}");
+    // l'utente riprende il task di una sessione interattiva ferma e lo affida a un aiutante
+    let v = r.json(&["task", "spawn", "task-1", "--to", "beta"]);
+    assert_eq!(v["agent"], "beta-1");
+    let t = wait_state(&r, "task-1", "waiting_review");
+    assert_eq!(t["assignee"], "beta-1");
+}

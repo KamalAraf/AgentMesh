@@ -43,7 +43,16 @@ impl Bridge {
 
     /// Il proprio id, da `mesh_agents` (riga marcata "sei tu").
     fn whoami(&mut self) -> String {
-        let v = self.request("tools/call", json!({"name": "mesh_agents", "arguments": {}}));
+        self.whoami_in(Value::Null)
+    }
+
+    /// Come `whoami`, per la sessione del client indicata in `_meta` (server condiviso di OpenCode).
+    fn whoami_in(&mut self, session: Value) -> String {
+        let mut params = json!({"name": "mesh_agents", "arguments": {}});
+        if !session.is_null() {
+            params["_meta"] = json!({"ai.opencode/sessionID": session});
+        }
+        let v = self.request("tools/call", params);
         let text = v["result"]["content"][0]["text"].as_str().unwrap().to_string();
         let line = text.lines().find(|l| l.contains("sei tu")).unwrap_or_else(|| panic!("{text}"));
         line.split_whitespace().next().unwrap().trim_start_matches('-').to_string()
@@ -104,5 +113,20 @@ fn bridge_starts_the_broker_in_a_project_already_used() {
     let mut b = Bridge::start(&r, "copilot");
     assert_eq!(b.whoami(), "copilot-1");
     assert!(r.json(&["status"])["pid"].as_u64().is_some(), "broker avviato dal bridge");
+    b.stop();
+}
+
+#[test]
+fn sessions_sharing_one_bridge_get_their_own_ids() {
+    let r = TestRepo::new("shared", true);
+    r.start();
+    // Il servizio di OpenCode: un solo bridge, più sessioni distinte da _meta.
+    let mut b = Bridge::start(&r, "opencode");
+    let (s1, s2) = (b.whoami_in(json!("ses_a")), b.whoami_in(json!("ses_b")));
+    assert_eq!((s1.as_str(), s2.as_str()), ("opencode-1", "opencode-2"));
+    assert_eq!(b.whoami_in(json!("ses_a")), "opencode-1", "ogni sessione tiene il suo id");
+    let agents = r.json(&["agents"]);
+    let online = agents["agents"].as_array().unwrap().iter().filter(|a| a["online"] == true).count();
+    assert_eq!(online, 2, "nessun id fantasma per l'initialize: {agents}");
     b.stop();
 }
