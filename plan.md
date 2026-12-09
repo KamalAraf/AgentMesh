@@ -43,6 +43,240 @@ AgentMesh.exe quit
 
 Le CLI dei singoli agenti restano isolate. L'utente comunica con il coordinatore locale tramite il terminale, che mostra stato, attività, messaggi, diff e risultati.
 
+## Metodo operativo
+
+L'interfaccia usa un processo singolo residente nel terminale. È il router locale, il registro degli agenti e il proprietario temporaneo della sessione. Non diventa un agente permanente con autorità superiore sugli altri.
+
+Ogni agente è rappresentato da:
+
+- `agent_id`: identità stabile, per esempio `claude-1`
+- `provider`: tipo del motore, per esempio `claude`, `copilot` o `opencode`
+- `alias`: nome breve modificabile dall'utente
+- `state`: `idle`, `working`, `blocked`, `offline` o `waiting_review`
+- `workspace`: worktree assegnato al task
+- `task_id`: task attivo, se presente
+- `role`: ruolo temporaneo come `worker`, `reviewer` o `integrator`
+
+L'agente non parla direttamente con un altro agente. Ogni messaggio passa dal router locale. Questo permette di controllare destinatari, thread, permessi, timeout, log e corrispondenza tra richieste e risposte.
+
+### Sintassi dei comandi
+
+L'esempio base usa un prefisso sempre leggibile:
+
+```text
+AgentMesh.exe <destinatario> <azione> <contenuto>
+```
+
+Destinatari disponibili:
+
+- `@claude`: un agente specifico
+- `@copilot`: un agente specifico
+- `@opencode`: un agente specifico
+- `@all`: tutti gli agenti disponibili
+- `@idle`: soltanto gli agenti inattivi
+- `@role:reviewer`: tutti gli agenti con quel ruolo
+- `@task-101`: tutti i partecipanti al task
+
+Esempi:
+
+```powershell
+AgentMesh.exe mesh "Dividi questa richiesta in task separati"
+AgentMesh.exe @claude task "Pianifica l'architettura"
+AgentMesh.exe @copilot task "Implementa src/auth"
+AgentMesh.exe @opencode task "Crea i test in tests/auth"
+AgentMesh.exe @all status
+AgentMesh.exe @task-101 ask "Quali file hai modificato?"
+AgentMesh.exe @opencode reply msg-402 "Usa anche il caso duplicate email"
+```
+
+Una volta avviata la TUI, la sintassi può essere abbreviata:
+
+```text
+mesh Dividi questa richiesta in task separati
+@claude task Pianifica l'architettura
+@copilot task Implementa src/auth
+@opencode task Crea i test in tests/auth
+```
+
+`mesh` indica che il router deve creare o aggiornare il piano condiviso. `task` assegna lavoro esplicitamente. `ask` richiede una risposta. `reply` risponde a un messaggio esistente.
+
+### Ciclo completo di una richiesta
+
+Per ogni azione eseguita dal terminale o da un agente esiste un ciclo tracciabile:
+
+```text
+utente
+  -> richiesta locale
+  -> messaggio assegnato a un task
+  -> selezione dei destinatari
+  -> prompt inviato agli adattatori
+  -> risposta ricevuta
+  -> validazione della risposta
+  -> aggiornamento dei task
+  -> evento inviato alla TUI
+```
+
+L'esempio `@copilot task "Implementa src/auth"` genera:
+
+```text
+1. Crea task-101 con criterio di completamento.
+2. Crea workspace task-101 o branch dedicato.
+3. Trova gli agenti disponibili.
+4. Registra il destinatario @copilot.
+5. Invia il prompt al processo Copilot con task_id e workspace.
+6. Attende messaggi di progresso o la risposta finale.
+7. Riceve il diff e il report di completamento.
+8. Cambia il task in waiting_review.
+9. Richiede una review a un peer diverso da Copilot.
+10. Mostra il risultato in terminale.
+```
+
+### Forma dei messaggi
+
+Ogni messaggio viene serializzato come evento newline-delimited JSON:
+
+```json
+{
+  "message_id": "msg-402",
+  "correlation_id": "req-188",
+  "session_id": "session-7",
+  "task_id": "task-101",
+  "sender": "terminal",
+  "recipient": "copilot-1",
+  "type": "task",
+  "parent_message_id": null,
+  "created_at": "2026-12-09T09:46:39+01:00",
+  "expires_at": "2026-12-09T09:56:39+01:00",
+  "payload": {
+    "text": "Implementa src/auth",
+    "workspace": "worktrees/task-101",
+    "accepted_outputs": ["diff", "test_report", "completion"]
+  }
+}
+```
+
+Una risposta viene collegata alla richiesta originale tramite `correlation_id` e `parent_message_id`.
+
+### Tipi di messaggio
+
+Tipi iniziali:
+
+```text
+hello                 registrazione dell'agente
+status                richiesta o risposta di stato
+plan                  proposta o aggiornamento del piano
+task                  assegnazione di lavoro
+progress              progresso parziale
+question              domanda che richiede risposta
+answer                risposta a una domanda
+diff                  proposta di modifiche
+review_request        richiesta di review
+review_result         approvazione o richiesta di correzione
+merge_request         richiesta di integrazione
+merge_result          esito del preview o del merge
+conflict              conflitto rilevato
+decision_request      richiesta di decisione peer o utente
+decision              esito della decisione
+block                 agente o task bloccato
+cancel                annullamento controllato
+```
+
+La risposta non viene stampata come testo libero isolato. L'adattatore la traduce in uno o più tipi strutturati.
+
+### Routing
+
+Il router applica queste regole, nell'ordine:
+
+1. indirizzo esplicito: il messaggio va al destinatario nominato
+2. indirizzo per task: il messaggio va ai peer del task
+3. indirizzo per ruolo: il messaggio va agli agenti con quel ruolo
+4. indirizzo implicito: il router sceglie tra agenti compatibili e disponibili
+5. broadcast: il messaggio va a tutti gli agenti, ma ogni agente risponde nel proprio thread
+
+Il router non manda in broadcast automaticamente una modifica critica. Le azioni critiche usano indirizzi espliciti o review peer.
+
+Il router rifiuta un invio se:
+
+- il destinatario è offline
+- il task è già completato
+- l'agente non ha accesso al workspace
+- il messaggio supera il limite del task
+- il task ha una dipendenza non soddisfatta
+- il destinatario ha già ricevuto troppe richieste concorrenti
+
+### Response paths
+
+Ogni richiesta può seguire una sola di queste forme:
+
+- `single_reply`: una risposta finale
+- `stream`: più eventi di progresso seguiti da una risposta finale
+- `none`: conferma asincrona con stato successivo recuperabile
+- `review`: una risposta finale e una o più review separate
+- `decision`: una proposta seguita da approvazione o rifiuto
+
+Il router mostra il progresso nel pannello eventi e mantiene una risposta finale separata dal log intermedio.
+
+Per i processi interattivi, una richiesta può restare in attesa:
+
+```text
+in_attesa: agent=claude task=task-101 timeout=10m
+  [1] risposta parziale
+  [2] annulla
+  [3] estendi timeout
+  [4] rispondi al posto dell'agente
+```
+
+Se nessuna risposta arriva prima del timeout, il task passa a `blocked`, la richiesta resta identificata nel log e l'agente può essere riattivato o riassegnato.
+
+### Inbox e output umano
+
+Ogni agente ha una inbox locale:
+
+```text
+AgentMesh.exe inbox claude
+AgentMesh.exe inbox copilot --unread
+AgentMesh.exe inbox task-101
+```
+
+Un messaggio leggibile nel terminale include sempre:
+
+- mittente
+- destinatario
+- task
+- orario
+- stato della richiesta
+- messaggio o diff
+- azione successiva disponibile
+
+Esempio:
+
+```text
+[09:47:12] copilot-1 -> task-101
+status=waiting_review
+modified=src/auth/login.go
+tests=pending
+response=msg-402
+
+azioni: AgentMesh.exe @copilot reply msg-402 "Esegui i test"
+        AgentMesh.exe @opencode review task-101
+        AgentMesh.exe task cancel task-101
+```
+
+### Concorrenza
+
+Un agente può avere al massimo un task attivo nella prima versione. Può invece partecipare come reviewer o integratore a più task non concorrenti.
+
+Il router limita il lavoro per:
+
+- numero totale di agenti
+- numero di task attivi
+- numero di task sullo stesso file
+- numero di worktree
+- numero di richieste in attesa
+- risorse locali disponibili
+
+Il valore iniziale è tre agenti. Non è consentito assegnare più di un task attivo allo stesso agente.
+
 Una singola sessione potrebbe apparire così:
 
 ```text
@@ -203,6 +437,85 @@ Esempi:
 - il ruolo torna disponibile dopo il merge
 
 Il ruolo non modifica i privilegi dell'agente. È solo la richiesta esplicita di svolgere un passaggio organizzato.
+
+### Stato e autorizzazione di un task
+
+Ogni task segue una macchina a stati esplicita:
+
+```text
+draft
+  -> ready
+  -> assigned
+  -> running
+  -> waiting_review
+  -> approved
+  -> ready_to_merge
+  -> merging
+  -> completed
+
+qualsiasi stato non terminale -> blocked
+qualsiasi stato non terminale -> cancelled
+```
+
+Una transizione è permessa solo dal soggetto responsabile:
+
+- `draft -> ready`: il planner o l'utente
+- `ready -> assigned`: il router
+- `assigned -> running`: l'agente assegnatario dopo l'ACK
+- `running -> waiting_review`: l'agente assegnatario con diff finale
+- `waiting_review -> approved`: un reviewer diverso dall'esecutore
+- `waiting_review -> running`: il reviewer richiede una correzione
+- `approved -> ready_to_merge`: il router dopo i controlli necessari
+- `ready_to_merge -> merging`: il peer con ruolo temporaneo `integrator`
+- `merging -> completed`: integratore con esito positivo e approvazione
+- `running -> blocked`: l'agente assegnatario o il router
+- qualsiasi stato -> `cancelled`: l'utente o una politica esplicita
+
+Quando un agente rifiuta un task, il router registra il motivo e propone un nuovo assegnatario. Il rifiuto non è una penalità permanente.
+
+### Conferma delle richieste
+
+L'invio di una richiesta produce subito un ACK:
+
+```text
+accepted   il router ha accettato la richiesta
+delivered  il prompt è stato consegnato all'agente
+started    l'agente ha iniziato il task
+progress   sono disponibili risultati intermedi
+completed  il task ha una risposta finale valida
+failed     l'agente o il provider ha restituito un errore
+timeout    è scaduto il tempo atteso
+```
+
+Senza ACK `accepted`, il client non crea un secondo task automatico. L'utente può chiedere al router lo stato originale tramite `correlation_id`.
+
+Se arriva `delivered` ma non `started` entro il timeout, il task diventa `blocked`. L'applicazione non considera l'agente responsabile di eventuali dati mancanti finché non può distinguere:
+
+- processo non avviato
+- provider ancora in inizializzazione
+- prompt in attesa di input
+- processo terminato
+- risposta bloccata nel terminale
+
+### MVP e limiti iniziali
+
+La prima versione deve risolvere soltanto il caso locale su un singolo repository:
+
+- massimo tre agenti registrati
+- massimo un task attivo per agente
+- interfaccia TUI più comandi one-shot
+- Claude Code, GitHub Copilot CLI e OpenCode tramite adattatori separati
+- workspace separati con Git worktree
+- review peer senza votazioni avanzate
+- merge con conferma dell'utente
+- no cloud orchestrator
+- no cluster di macchine
+- no account utente, server centrale o database esterno
+- no editing simultaneo dello stesso file da parte di più agenti
+- no push automatico
+- no commit automatico
+
+La prima versione può essere eseguita soltanto nella cartella che contiene il repository git selezionato. Qualunque agente che tenta di uscire dal proprio workspace viene segnato come fuori scope.
 
 ## Pianificazione e suddivisione
 
