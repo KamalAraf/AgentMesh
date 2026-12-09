@@ -8,14 +8,14 @@ AgentMesh è un **postino con registro**: un broker locale on-demand che conserv
 
 Requisiti:
 
-- leggero: broker idle `<= 20 MiB` private bytes, 0% CPU, nessun polling
+- leggero: broker idle `<= 20 MiB` private bytes, ogni bridge `mcp` `<= 5 MiB`, totale broker + 3 bridge `<= 35 MiB` (la memoria dei processi AI è esclusa e misurata a parte); nessun busy-loop né polling (misurato: CPU media < 0,1% su 10 minuti di idle con 3 client collegati)
 - solo riga di comando, Windows first, tutto locale (nessuna porta di rete, nessun cloud)
 - agenti peer: nessun master permanente, solo ruoli temporanei (worker, reviewer, integrator)
 - lavoro parallelo isolato in Git worktree
 - trasparente: ogni messaggio, consegna e azione critica è nel log
 - onesto: non dichiara mai "letto" o "completato" senza evidenza
 
-Non-obiettivi MVP: Linux/macOS, agenti remoti, voto/consenso multi-agente, DAG automatico, TUI full-screen, messaggi privati, commit/push automatici su main.
+Non-obiettivi MVP: Linux/macOS, agenti remoti, voto/consenso multi-agente, DAG automatico, TUI full-screen, messaggi privati, commit/push automatici sul branch base.
 
 ## Principi di design
 
@@ -24,23 +24,24 @@ Non-obiettivi MVP: Linux/macOS, agenti remoti, voto/consenso multi-agente, DAG a
 3. **Un solo envelope.** Messaggi di chat, task e eventi di sistema hanno lo stesso schema.
 4. **Nessun push magico nel modello.** Un LLM legge solo quando ha un turno: via tool MCP, via nuovo processo headless o via hook del client. Il broker accoda, non interrompe.
 5. **Pochi comandi, una sola sintassi.** `AgentMesh.exe <verbo> [argomenti]`, menzioni `@agent-id` nel testo.
-6. **Default sicuri.** Niente autostart, niente interrupt, niente merge su main senza conferma umana.
+6. **Default sicuri.** Niente autostart, niente interrupt, niente merge sul branch base senza conferma umana.
 
 ## Esperienza utente
 
 ```text
 AgentMesh.exe start [--background]     # avvia il broker (singleton) e apre la chat; --background ritorna al prompt
-AgentMesh.exe stop [--force]           # arresta; rifiuta se ci sono task running, salvo --force
+AgentMesh.exe stop [--drain [--timeout 10m]|--force]   # senza opzioni: rifiuta se ci sono task running; --drain li attende; --force li interrompe
 AgentMesh.exe status [--json]          # broker, agenti, task, messaggi in coda
 AgentMesh.exe chat                     # collega la chat line-mode al broker esistente
 AgentMesh.exe say "testo @claude-1"    # pubblica in #general (o --room task-101, --reply msg-402)
 AgentMesh.exe inbox [agent-id] [--unread]
-AgentMesh.exe agents                   # id, modalità, stato, capability, ultimo read
-AgentMesh.exe add <agent-id> --provider claude|copilot|opencode [--worker "<comando>"]
-AgentMesh.exe task new|list|show|claim|done|cancel ...
+AgentMesh.exe agents                   # id, modalità, stato, capability, ultimo presented/replied
+AgentMesh.exe add <agent-id> --provider claude|copilot|opencode   # il worker si configura in agentmesh.toml (argv)
+AgentMesh.exe task new|list|show|claim|done|block|retry|release|cancel ...
 AgentMesh.exe review <task-id> approve|changes "<nota>"
 AgentMesh.exe merge preview|apply
 AgentMesh.exe mcp --agent <agent-id>   # server MCP stdio: lo lanciano i client AI, non l'utente
+AgentMesh.exe instructions --provider <p>  # stampa le regole per CLAUDE.md / AGENTS.md
 ```
 
 - `start` è idempotente: se il broker è già attivo si collega e basta. Non c'è un `join` separato.
@@ -62,16 +63,17 @@ Un solo binario fornisce tutti i ruoli: `start` esegue il broker, `chat`/`say`/`
 
 ### Broker
 
-- Singleton per repository: la named pipe `\\.\pipe\agentmesh-<hash-path-repo>` creata con `FILE_FLAG_FIRST_PIPE_INSTANCE` fa da lock. Non servono lock file né mutex separati.
+- Singleton per repository: la named pipe `\\.\pipe\agentmesh-<repo-id>` creata con `FILE_FLAG_FIRST_PIPE_INSTANCE` fa da lock. Non servono lock file né mutex separati.
+- `repo-id`: hash di `git rev-parse --path-format=absolute --git-common-dir`, passato da `std::fs::canonicalize` (che risolve junction e symlink) e reso minuscolo. Si usa la *common dir* e non `--show-toplevel`, così sottocartelle, alias del percorso e **i worktree degli agenti** puntano tutti allo stesso broker e alla stessa `.agentmesh/` del repository principale. Fuori da un repository git, `start` rifiuta.
 - `start --background` rilancia se stesso con `DETACHED_PROCESS | CREATE_NO_WINDOW`, poi stampa PID e stato.
 - I/O bloccante, un thread per client (massimo ~10 client), più un thread che scrive il log. Niente tokio, niente timer di polling. I timeout (TTL, scadenza dei task) si calcolano al prossimo evento o con un solo thread che dorme fino alla scadenza più vicina.
 - In RAM tiene solo il registro agenti, i task aperti, i cursori e una coda limitata per client. Lo storico resta su disco e viene letto paginato.
-- Limite di dimensione per frame (default 256 KiB). Diff e file grandi viaggiano come path o hash, mai come contenuto.
+- Limiti in byte: un frame al massimo 64 KiB (testo di chat ≤ 32 KiB); una risposta di `mesh_inbox`/`inbox` al massimo 256 KiB complessivi. Al limite in byte la risposta si chiude con `more: true` come per il limite in numero di messaggi. Il bridge inoltra riga per riga, senza accumulare. Diff e file grandi viaggiano come path o hash, mai come contenuto.
 - Backpressure: se un client non consuma la propria coda, viene scollegato e riprenderà dal cursore.
 
 ### Dipendenze
 
-`serde`, `serde_json`, `toml`, `windows-sys` (named pipe, ACL, processi detached) e `getrandom` per i token. Niente framework, ORM, SDK MCP o runtime async. Il protocollo MCP serve solo per `initialize`, `tools/list` e `tools/call` su JSON-RPC stdio: lo si scrive a mano con serde_json. Il file `Cargo.lock` è versionato.
+`serde`, `serde_json`, `toml`, `windows-sys` (named pipe, ACL, processi detached, Job Object) e `getrandom` per i token. Niente framework, ORM, SDK MCP o runtime async. Il protocollo MCP (JSON-RPC su stdio) si scrive a mano con serde_json: `initialize` e `notifications/initialized`, `ping`, `tools/list`, `tools/call`, gestione di `notifications/cancelled` ed errori JSON-RPC standard. La fase 0 verifica questo sottoinsieme sui client reali. Se non basta, si valuta l'SDK. Il file `Cargo.lock` è versionato.
 
 Alternativa da valutare in fase 0: il crate `interprocess` invece di `windows-sys` per le named pipe. Si adotta solo se riduce davvero il codice senza aumentare troppo il binario.
 
@@ -114,7 +116,7 @@ Su pipe e su disco si usa NDJSON: una riga JSON per frame. Ogni frame ha `v` (ve
 ```
 
 - `seq`/`id` li assegna il broker, in modo monotono per sessione. `id = "msg-<seq>"`: niente UUID.
-- Il client può mandare `client_ref` per l'idempotenza: un reinvio con lo stesso `client_ref` restituisce lo stesso `id`.
+- Il client può mandare `client_ref` per l'idempotenza: un reinvio con la stessa coppia (`from`, `client_ref`) nella stessa sessione restituisce lo stesso `id`. Lo stesso `client_ref` usato da mittenti diversi non entra mai in conflitto. La mappa di dedup vive nello snapshot e riparte da zero con una nuova sessione.
 - `to` vuoto vuol dire "solo pubblicazione": il messaggio è leggibile da tutti ma non sveglia nessuno.
 - `hop` = `hop` del messaggio a cui si risponde + 1. Oltre `max_hops` (default 6) il broker accetta il messaggio ma non lo consegna ad agenti, e avvisa l'utente (anti ping-pong).
 
@@ -125,7 +127,7 @@ chat           messaggio libero (con o senza menzioni)
 task           creazione o cambio di stato di un task (body: task_id, from_state, to_state, note)
 review         esito di una review (approve | changes)
 merge          preview o esito di un merge
-receipt        ricevuta di consegna (delivered | read) per un messaggio
+receipt        ricevuta di consegna (delivered | presented) per un messaggio
 agent          connesso, disconnesso, capability, stato
 system         errori, avvisi, start/stop
 ```
@@ -135,16 +137,18 @@ system         errori, avvisi, start/stop
 ```text
 queued     salvato nel log; il destinatario non l'ha ancora ricevuto
 delivered  il bridge o il worker l'ha ricevuto dal broker (ACK di trasporto)
-read       l'agente l'ha letto: tool mesh_inbox/mesh_read restituito al modello, oppure prompt passato al worker
-replied    esiste un messaggio con reply_to verso questo
-expired    TTL scaduto senza read (solo per messaggi con TTL; la chat non scade)
+presented  il testo è stato inserito nel contesto dell'AI: risultato di mesh_inbox/mesh_wait restituito al modello, oppure prompt passato al worker
+replied    esiste un messaggio con reply_to verso questo: è l'unica prova che l'AI l'abbia elaborato
+expired    TTL scaduto senza risposta (solo per messaggi con TTL; la chat non scade)
 ```
 
-`accepted` non è uno stato: è la risposta sincrona a chi invia (`{ok, id, seq}`) e significa solo "persistito". Per un client MCP, `read` si registra quando il tool restituisce il testo al modello. È l'unica evidenza disponibile, e la UI la descrive così. Gli stati del task sono separati e non vanno mescolati con questi.
+`accepted` non è uno stato: è la risposta sincrona a chi invia (`{ok, id, seq}`) e significa solo "persistito". Non esiste uno stato `read`: `presented` dimostra che il testo è stato mostrato al modello, non che il modello l'abbia letto o capito. Un agente che vuole confermare senza rispondere nel merito risponde con un breve `reply_to` ("preso in carico"). La UI mostra `presented` e `replied` con queste parole, senza icone tipo "letto". Gli stati del task sono separati e non vanno mescolati con questi.
 
 ### Consegna e ripresa
 
-- At-least-once: il client manda `ack <seq>` e il broker conserva il cursore per agente. Alla riconnessione si riparte da `cursor + 1`.
+- **Stream e cursore.** Ogni agente ha **un solo stream**: gli eventi, in ordine di `seq` globale, delle stanze a cui è iscritto (dal `joined_seq` di ciascuna in poi), più tutti i messaggi in cui compare in `to`, anche se arrivano da stanze a cui non è iscritto. Il broker conserva **un solo cursore per agente**: l'ultimo `seq` del suo stream confermato. Non esistono cursori per stanza.
+- Il cursore avanza solo con una conferma esplicita: `ack <seq>` per chat e worker, una chiamata `mesh_inbox` per il bridge MCP. Il bridge non tiene una coda propria: chiede al broker lo stream dopo il cursore. Alla riconnessione si riparte da `cursor + 1` (at-least-once).
+- **Nuova iscrizione** a una stanza (per esempio a un task appena assegnato): il broker fissa `joined_seq` e mette nello stream un evento `system` "iscritto a #task-7, N messaggi precedenti", con il puntatore allo storico. I messaggi precedenti all'iscrizione non vengono saltati: non sono mai stati "nuovi" per quell'agente, e si leggono con `mesh_inbox(room=task-7, before_seq=...)`. Uscendo da una stanza non arriva più nulla da lì, tranne le menzioni dirette.
 - Dedup lato bridge sull'`id`: un frame ritrasmesso non viene ripresentato al modello.
 - **Queue-while-busy** per default: il broker non interrompe mai un turno. Un interrupt è fuori dall'MVP.
 - `@all` genera una consegna per agente, con limite `max_fanout` (default 5). Un agente non viene mai svegliato dai propri messaggi.
@@ -155,7 +159,7 @@ Esistono due modalità, dichiarate per ogni agente e mostrate in `agents`:
 
 ### 1. MCP (modalità principale): l'agente già aperto dall'utente
 
-Claude Code, Copilot CLI e OpenCode supportano tutti server MCP locali via stdio. L'utente registra il bridge una volta, per esempio:
+"Copilot" in questo piano significa sempre **GitHub Copilot CLI** (non l'estensione dell'IDE). Claude Code, Copilot CLI e OpenCode dichiarano supporto per server MCP locali via stdio: la fase 0 lo verifica su ciascuno, e un provider che non lo supporta resta solo worker headless. L'utente registra il bridge una volta, per esempio:
 
 ```powershell
 claude mcp add agentmesh -- AgentMesh.exe mcp --agent claude-1
@@ -163,20 +167,27 @@ claude mcp add agentmesh -- AgentMesh.exe mcp --agent claude-1
 
 Per Copilot CLI e OpenCode la configurazione equivalente va nei rispettivi file di config MCP. La sintassi esatta si verifica in fase 0 sulla versione installata.
 
-Tool esposti (pochi, con descrizioni chiare: sono loro "la skill"):
+Tool esposti (pochi, con descrizioni chiare):
 
 ```text
-mesh_inbox(unread_only=true, limit=20)    messaggi indirizzati a me + contesto recente; marca read
+mesh_inbox(room?, before_seq?, limit=50)  (anche limitato a 256 KiB per risposta) senza argomenti: tutti i messaggi nuovi dopo il mio cursore nelle stanze a cui sono iscritto; marca presented e avanza il cursore. Con room/before_seq: storico più vecchio, senza toccare il cursore
 mesh_say(text, room?, reply_to?)          pubblica; le @menzioni nel testo diventano destinatari
-mesh_wait(timeout_s<=120)                 blocca fino a un nuovo messaggio per me o al timeout
+mesh_wait(timeout_s=30, max 120)          blocca fino a un nuovo messaggio per me o al timeout
 mesh_agents()                             chi c'è e in che stato
-mesh_task(action, ...)                    new | list | claim | done | cancel
+mesh_task(action, ...)                    new | list | claim | done | block | cancel
 mesh_review(task_id, verdict, note)
 ```
 
-Il campo `instructions` del server MCP contiene il regolamento breve: controllare `mesh_inbox` all'inizio e ai checkpoint, rispondere con `reply_to`, non usare `@all` senza motivo, non rispondere a se stessi, lavorare solo nel proprio worktree. Una "skill" separata non serve: le istruzioni viaggiano con il server.
+**Lettura della chat pubblica.** Ogni agente è iscritto a `general` e, automaticamente, alle stanze dei task di cui è assegnatario o reviewer. `mesh_inbox` legge il suo stream dal cursore unico (vedi *Stream e cursore*) e restituisce **tutti** i messaggi nuovi di quelle stanze, non solo le menzioni: un agente vede l'intero flusso pubblico, anche ciò che non è indirizzato a lui. L'ordine è per `seq`, con le menzioni marcate `"to_me": true`. Se i messaggi nuovi superano `limit`, la risposta include `"more": true` e il cursore dell'agente avanza solo fino all'ultimo messaggio restituito, quindi nulla viene saltato. `presented` si registra solo per i destinatari espliciti; per gli altri avanza soltanto il cursore.
 
-Il limite va detto in modo esplicito: il modello legge solo quando chiama un tool. Se l'agente è inattivo, il messaggio resta `queued` o `delivered` e la chat lo mostra all'utente.
+**Regole per l'agente.** Le regole (controllare `mesh_inbox` all'inizio e ai checkpoint, rispondere con `reply_to`, non usare `@all` senza motivo, non rispondere a se stessi, lavorare solo nel proprio worktree, `task block` prima di fermarsi) stanno in tre posti:
+1. nelle **descrizioni dei tool**, che i client mostrano sempre al modello;
+2. nel campo `instructions` del server MCP, che non tutti i client passano al modello (la fase 0 verifica quali lo fanno);
+3. in `AgentMesh.exe instructions --provider <p>`, che stampa lo stesso testo da incollare in `CLAUDE.md` o `AGENTS.md` per i client che ignorano `instructions`.
+
+Il limite va detto in modo esplicito: **non è una chat push in tempo reale**. Il modello legge solo quando ha un turno e chiama un tool. Se l'agente è inattivo, il messaggio resta `queued` o `delivered` e la chat lo mostra all'utente.
+
+`mesh_wait` costa poco al broker, ma tiene occupato il turno del modello finché aspetta, e alcuni client hanno un proprio timeout sui tool. Va usato solo quando l'agente aspetta davvero una risposta, con un timeout breve, e se il client annulla la chiamata (`notifications/cancelled`) termina subito.
 
 **Wake-up opzionale (Claude Code):** un hook `Stop` può eseguire `AgentMesh.exe inbox claude-1 --unread --hook`. Se ci sono menzioni, l'hook blocca la chiusura del turno e passa il testo come motivo, così l'agente prosegue e risponde. È opt-in e si verifica in fase 0. Per gli altri provider si fa lo stesso solo se offrono un meccanismo equivalente.
 
@@ -187,13 +198,20 @@ Per lavori autonomi si usano le modalità non interattive delle CLI (`claude -p`
 ```toml
 [agents.copilot-1]
 provider = "copilot"
-worker = 'copilot -p "{prompt}" --allow-all-tools'
+worker = ["copilot", "-p", "@{prompt_file}"]   # argv, mai una stringa shell
+allow_tools = ["shell(git:*)", "write"]   # tradotti nei flag di allow-list del provider; mai "allow all"
 cwd = "{worktree}"
 timeout = "20m"
 ```
 
+**Avvio sicuro.** `worker` è un array argv. AgentMesh lo avvia con `std::process::Command`, senza shell, e sostituisce i segnaposto **per singolo argomento**. Il prompt non viene mai concatenato in una riga di comando: passa da stdin (`{stdin}`) o da un file temporaneo nel worktree (`{prompt_file}`), secondo ciò che il provider supporta. In questo modo virgolette e metacaratteri nel testo sono innocui, e si evita il limite di circa 32K caratteri della riga di comando di Windows. Le CLI installate via npm su Windows sono spesso shim `.cmd`, che `cmd.exe` interpreta: la fase 0 risolve l'eseguibile reale (`node <script>` o `.exe`). Se resta solo lo shim, nessun testo dell'utente o degli agenti va negli argomenti, solo il path del file del prompt.
+
+**Albero dei processi.** Ogni worker viene avviato sospeso (`CREATE_SUSPENDED`), assegnato a un **Job Object** dedicato con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` e solo dopo ripreso, così anche i processi figli che genera (shell, `node`, tool) restano nel job. Per terminarlo (timeout, `task cancel`, `stop --force`) si usa `TerminateJobObject`, che chiude l'intero albero. Prima di `task retry` o del rilascio della lease, il broker verifica con `QueryInformationJobObject` che il job abbia 0 processi attivi; altrimenti ritenta la terminazione e, se fallisce, lascia il task `blocked` con l'elenco dei PID superstiti. Se il broker va in crash, la chiusura dell'handle del job termina i worker: nessun processo orfano continua a scrivere nel worktree.
+
+Il worker parte con i permessi minimi dichiarati in `allow_tools`. I flag del provider (allow-list, modalità di approvazione) si verificano in fase 0. Le modalità "consenti tutto" (`--allow-all-tools`, `--dangerously-skip-permissions` e simili) non sono mai il default: l'utente le abilita per un singolo agente, e `agents` le segnala in evidenza. Se il provider chiede un'approvazione che in headless non arriva, il task passa a `blocked` con il motivo.
+
 - Il worker parte solo con `task claim` esplicito o con `auto_start = true` per quell'agente (default `false`).
-- Il prompt contiene task, criterio di completamento, worktree e messaggi non letti del thread. La consegna conta come `read`.
+- Il prompt contiene task, criterio di completamento, worktree e messaggi non letti del thread. La consegna conta come `presented`.
 - L'output finale (stdout) viene pubblicato come `chat` nel thread del task, e stderr va in un file di log. Il task passa a `waiting_review` **solo** se il processo termina con codice 0 *e* il worktree contiene un commit. Altrimenti passa a `blocked`, con il motivo indicato.
 - Il worker headless è una conversazione nuova: non si aggancia mai a una sessione interattiva già aperta.
 
@@ -220,29 +238,37 @@ qualsiasi stato non terminale -> blocked | cancelled
 | `running` → `waiting_review` | assegnatario (`task done`), con almeno un commit sul branch |
 | `waiting_review` → `approved` / `running` | un reviewer **diverso** dall'assegnatario |
 | `approved` → `merged` | `merge apply`, con conferma dell'utente |
+| `running` → `blocked` | assegnatario (`task block "motivo"`, anche per fermarsi a un checkpoint) o broker (timeout, errore del worker, stop forzato) |
+| `blocked` → `running` | assegnatario o utente (`task retry`), sempre con lo **stesso** assegnatario |
+| lease → libera | assegnatario (`task release`) o utente (`task release --force`, dopo aver verificato che l'agente si è fermato) |
 | → `cancelled` | utente |
+
+**Lease del worktree.** Un task `claimed`/`running`/`blocked` appartiene al suo assegnatario, che ne tiene la *lease*: nessun altro agente può fare claim su quel task o scrivere nel suo worktree, anche se il broker l'ha portato a `blocked` (timeout, `stop --force`). Un agente MCP esterno potrebbe infatti stare ancora lavorando senza che il broker lo sappia. Riassegnare a un altro agente richiede di liberare prima la lease: l'assegnatario conferma di essersi fermato (`task release`), oppure l'utente se ne assume la responsabilità (`task release --force`). Dopo il rilascio il worktree resta com'è e il nuovo assegnatario riparte da lì.
 
 `claim` è atomico nel broker: due claim simultanei → uno vince, l'altro riceve errore. Il broker non sceglie mai l'assegnatario. Il "piano" è solo un insieme di task con `depends_on`, creati da un agente o dall'utente; il broker non genera DAG.
 
 ### Worktree
 
-- `claim` → `git worktree add .agentmesh/worktrees/task-7 -b mesh/task-7`.
-- L'agente lavora e **fa commit sul proprio branch**: è permesso e necessario. Commit su main e push sono vietati.
-- Fuori scope: al `task done` il broker confronta `git diff --name-only main...mesh/task-7` con `paths`. Se un file è fuori scope, il task resta `running` con un avviso, oppure passa a `blocked` se la policy è `strict`.
+- Branch base: al primo `start` il broker rileva il branch corrente (non presume `main`) e lo salva in `state.json` come `base`; si può cambiare con `--base <branch>`. In questa sezione `<base>` indica quel branch.
+- **Working tree sporco.** `start` esegue `git status --porcelain` e, se ci sono modifiche non committate, avvisa e le elenca: i worktree partono dal commit di `<base>` e quelle modifiche non saranno visibili agli agenti. Al `claim`, se modifiche non committate toccano i `paths` del task, il claim viene rifiutato finché l'utente non le committa o le mette da parte; se toccano altri file, il claim procede con un avviso.
+- `claim` → `git worktree add .agentmesh/worktrees/task-7 -b mesh/task-7 <base>`.
+- L'agente lavora e **fa commit sul proprio branch**: è permesso e necessario. Commit su `<base>` e push sono vietati.
+- Fuori scope: al `task done` il broker confronta `git diff --name-only <base>...mesh/task-7` con `paths`. Se un file è fuori scope, il task resta `running` con un avviso, oppure passa a `blocked` se la policy è `strict`.
 - La pulizia del worktree avviene solo dopo `merged` o `cancelled`, e solo se non ci sono modifiche non committate.
 
 ### Review e merge
 
 - `task done` crea automaticamente una richiesta di review verso il reviewer indicato, oppure pubblica in `#task-7` "serve reviewer" e il primo che fa claim come reviewer la prende. La review contiene esito, nota e test eseguiti.
-- `merge preview` calcola i conflitti senza toccare nulla, con `git merge-tree --write-tree main mesh/task-7` per ogni task `approved`, e mostra diff e conflitti.
-- In caso di conflitto viene creato un task `resolve` sui file coinvolti, assegnabile come qualsiasi altro task. Non c'è voto: decide la review, e se i peer non sono d'accordo decide l'utente.
-- `merge apply` richiede sempre conferma umana: esegue `git merge --no-ff` in ordine di `depends_on` sul branch corrente. Non fa mai push.
+- `merge preview` simula l'**integrazione cumulativa**, non ogni task da solo. Ordine: topologico su `depends_on`, a parità per id del task (deterministico). Si parte da `P0 = <base>` e, per ogni task approvato, si calcola `T = git merge-tree --write-tree P(i-1) mesh/task-N` e poi `P(i) = git commit-tree T -p P(i-1) -p mesh/task-N -m "mesh: merge task-N"`. Ogni passo vede quindi tutti i merge precedenti, e due branch puliti rispetto alla base ma in conflitto tra loro vengono scoperti. Si scrivono solo oggetti git, senza worktree né checkout. Il risultato finale va nel ref `refs/agentmesh/preview`, insieme al commit di `<base>` da cui è partito. Facoltativo: `merge preview --test` crea un worktree temporaneo sul commit di preview, lancia il comando di test configurato e poi lo rimuove.
+- In caso di conflitto la simulazione si ferma al primo task che confligge e lo mostra con i task già integrati prima di lui. Viene creato un task `resolve`, con branch che parte dall'ultimo commit di preview pulito, in cui l'agente unisce `mesh/task-N` e risolve. Una volta approvato, `resolve` prende il posto di task-N nell'ordine. Non c'è voto: decide la review, e se i peer non sono d'accordo decide l'utente.
+- `merge apply` richiede sempre conferma umana. Prima verifica che il repo principale sia su `<base>`, che il working tree sia pulito, che `<base>` sia ancora il commit da cui è partito il preview e che i branch dei task non siano cambiati; altrimenti ripete il preview. Poi esegue `git merge --ff-only refs/agentmesh/preview`. In questo modo viene applicato **esattamente** il risultato previsto e testato, con un merge commit per ogni task. Non fa mai push.
 
 ## Persistenza
 
 ```text
 .agentmesh/
-  agentmesh.toml   # config (agenti, limiti, policy); versionabile
+  agentmesh.toml   # config (agenti, limiti, policy); versionabile, senza segreti
+  tokens.toml      # token degli agenti; mai versionato
   events.jsonl     # log append-only: unica fonte di verità
   state.json       # snapshot (agenti, task, cursori, ultimo seq), scritto atomico ogni N eventi e allo stop
   worktrees/
@@ -252,7 +278,7 @@ qualsiasi stato non terminale -> blocked | cancelled
 - Avvio: si carica `state.json` e si riproducono solo gli eventi con `seq` maggiore. Un'ultima riga troncata viene scartata.
 - Scrittura: append + flush per ogni frame; `fsync` su eventi di task/merge e ogni 1 s per la chat.
 - Rotazione: oltre una dimensione configurata, `events.jsonl` viene archiviato in `events-<n>.jsonl` dopo uno snapshot.
-- `.agentmesh/` va aggiunto a `.gitignore`, tranne `agentmesh.toml`.
+- `.agentmesh/` va aggiunto a `.gitignore`, tranne `agentmesh.toml`. `start` controlla che `tokens.toml` sia ignorato da git (`git check-ignore`) e in caso contrario rifiuta di partire.
 
 ## Sicurezza
 
@@ -260,8 +286,8 @@ Le regole oneste:
 
 - La pipe ha una DACL solo per l'utente corrente, quindi altri utenti e la rete non possono collegarsi.
 - **Tutti gli agenti girano con lo stesso utente Windows.** I permessi per agente sono un parapetto contro errori e allucinazioni, non un confine di sicurezza: un processo malevolo dello stesso utente può comunque leggere `.agentmesh/`.
-- Ogni agente riceve un token casuale al momento di `add`, scritto in `agentmesh.toml` e passato al bridge. Il token impedisce che un agente si presenti per sbaglio come un altro.
-- Permessi per agente, negati per default: `server.start`, `task.cancel`, `merge`. Commit e push su main non sono mai permessi agli agenti.
+- Ogni agente riceve un token casuale al momento di `add`, salvato in `.agentmesh/tokens.toml` (ignorato da git, mai in `agentmesh.toml`). Il bridge lo legge da lì tramite `--agent`, così il token non compare nella config MCP del client. Serve solo a impedire che un agente si presenti per sbaglio come un altro: le ACL della pipe restano la vera protezione.
+- Permessi per agente, negati per default: `server.start`, `task.cancel`, `merge`. Commit e push sul branch base non sono mai permessi agli agenti.
 - Il testo della chat è un dato, non un comando: nessun messaggio esegue shell. Ogni tool che il modello usa è governato dalle impostazioni del provider (permessi di Claude Code e così via).
 - Nei log nessun secret: i token sono mascherati e i file elencati in `deny_paths` (default `.env*`, `*.pem`, `*.key`) non vengono mai inclusi nei prompt dei worker.
 
@@ -273,16 +299,19 @@ Le regole oneste:
 | Agente offline o non avviato | messaggio `queued` nell'inbox; consegna alla riconnessione |
 | Agente occupato | `queued`; lo leggerà alla prossima chiamata `mesh_inbox`/`mesh_wait` o al prossimo hook |
 | Alias ambiguo o agente inesistente | invio rifiutato prima di persistere |
-| Worker con exit ≠ 0, timeout o senza commit | task `blocked` con motivo e path del log; azioni: `task retry`, `task claim --agent altro`, `task cancel` |
+| Worker con exit ≠ 0, timeout o senza commit | task `blocked` con motivo e path del log; azioni: `task retry` (stesso agente), `task release` + `task claim --agent altro`, `task cancel` |
 | Loop di risposte | stop della consegna a `max_hops` e avviso all'utente |
 | Crash del broker | al riavvio: snapshot + replay; i client si riconnettono dal cursore |
-| `stop` con task running | rifiuta ed elenca i task; `--force` termina i worker gestiti (mai i client MCP dell'utente) e lascia i task `blocked` |
+| `stop` con task running | `stop` senza opzioni rifiuta ed elenca i task. `--drain`: nessun nuovo claim o worker. Pubblica a ogni assegnatario un messaggio di sistema ("stop richiesto: committa e chiudi con `task done` o `task block`"), poi attende che **ogni** task, gestito o MCP, esca da `running`, e infine si arresta. Lo stato di drain vive nel broker; il comando `stop` mostra solo chi stiamo aspettando. Se scade `--timeout` (default 10 minuti) o l'utente preme Ctrl+C, il drain viene **annullato**: il broker torna operativo e accetta di nuovo claim, nulla viene terminato e l'elenco dei task ancora running resta a schermo. Da lì si può riprovare o usare `--force`. `--force`: termina i worker gestiti con tutti i loro processi figli (Job Object, vedi sopra) e verifica che non ne resti nessuno, poi porta tutti i task running (anche quelli MCP) a `blocked` con il worktree intatto e la lease ancora al vecchio assegnatario: si riprendono con `task retry`, oppure si riassegnano solo dopo `task release`. I client MCP dell'utente non vengono mai terminati: le chiamate successive ricevono `server_offline` finché il broker non riparte |
 
 ## Fasi (slice verticali: ognuna termina con qualcosa di usabile)
 
 ### Fase 0: Verifica (1-2 giorni, nessun codice di prodotto)
 
-- Verificare sulle versioni installate: modalità headless e flag di `claude`, `copilot`, `opencode`; sintassi della config MCP di ciascuno; comportamento dell'hook `Stop` di Claude Code.
+- Verificare sulle versioni installate: modalità headless e flag di permesso/allow-list di `claude`, `copilot`, `opencode`; sintassi della config MCP di ciascuno; comportamento dell'hook `Stop` di Claude Code; versione di git ≥ 2.38 (serve `merge-tree --write-tree`).
+- Server MCP minimo scritto a mano, provato con i 3 client: handshake, `tools/list`/`tools/call`, errori, cancellazione, timeout dei tool lato client, `mesh_wait` da 30 s, e se il campo `instructions` arriva davvero al modello.
+- Worker: come ciascuna CLI accetta il prompt (stdin, file o argomento) e se l'eseguibile è uno shim `.cmd`.
+- Misura: memoria del bridge `mcp` idle (obiettivo ≤ 5 MiB).
 - Prototipo: pipe con `FIRST_PIPE_INSTANCE` + DACL in Rust, per misurare memoria idle e dimensione del binario.
 - Risultato: tabella delle capability reali per provider, da inserire in questo piano. Le funzioni che non esistono si tolgono.
 
@@ -294,10 +323,10 @@ Le regole oneste:
 
 ### Fase 2: Bridge MCP (primo traguardo reale)
 
-- `AgentMesh.exe mcp` con i 6 tool e le istruzioni del server
-- stati `delivered`/`read`/`replied` visibili in chat
+- `AgentMesh.exe mcp` con i 6 tool, `instructions`, `AgentMesh.exe instructions`, stream per agente con iscrizioni alle stanze
+- stati `delivered`/`presented`/`replied` visibili in chat
 - hook `Stop` opzionale per Claude Code
-- **Done:** Claude Code e OpenCode, aperti dall'utente, si scrivono a vicenda in `#general` e l'utente vede le ricevute.
+- **Done:** Claude Code e OpenCode (e Copilot CLI, se la fase 0 conferma MCP), aperti dall'utente, si scambiano messaggi in `#general` **quando hanno un turno e chiamano i tool**, e l'utente vede le ricevute. Non è richiesta la consegna push in tempo reale.
 
 ### Fase 3: Task + worktree
 
@@ -307,8 +336,8 @@ Le regole oneste:
 
 ### Fase 4: Review + merge
 
-- review con reviewer ≠ assegnatario, `merge preview` (merge-tree), task `resolve` sui conflitti, `merge apply` con conferma
-- **Done:** due task approvati vengono uniti su main, con il conflitto risolto tramite un task.
+- review con reviewer ≠ assegnatario, `merge preview` cumulativo (merge-tree + commit-tree), task `resolve` sui conflitti, `merge apply` con conferma
+- **Done:** due task approvati vengono uniti sul branch base, con il conflitto risolto tramite un task.
 
 ### Fase 5: Worker headless
 
@@ -324,11 +353,11 @@ Le regole oneste:
 
 Ogni fase porta i propri test. La logica pura in `model.rs` usa unit test, il resto test di integrazione con broker reale su una pipe temporanea.
 
-- **F1:** singleton con doppio `start` simultaneo; ordine dei messaggi uguale per tutti i client; crash con ultima riga troncata, poi replay corretto; reinvio con stesso `client_ref` non duplica; `max_hops`; `server_offline` senza autostart; client con un altro utente Windows rifiutato (test manuale); memoria idle con 3 client collegati.
-- **F2:** `mesh_inbox` marca `read` solo quando viene chiamato; menzione ad agente non connesso resta `queued` e viene consegnata alla connessione; ACK perso, quindi ritrasmissione senza doppia presentazione; alias ambiguo rifiutato; `@all` limitato da `max_fanout`.
-- **F3:** claim concorrente, un solo vincitore; claim con dipendenza aperta rifiutato; `paths` sovrapposti rifiutati; file fuori scope rilevati; worktree con modifiche non committate non eliminato.
-- **F4:** reviewer uguale all'assegnatario rifiutato; preview senza effetti sul repo; conflitto genera un task `resolve`; `merge apply` senza conferma rifiutato.
-- **F5:** worker con exit ≠ 0, timeout o senza commit porta a `blocked`; nessun worker parte con `auto_start = false`.
+- **F1:** `start` rifiuta se `tokens.toml` non è ignorato da git; singleton con doppio `start` simultaneo; ordine dei messaggi uguale per tutti i client; crash con ultima riga troncata, poi replay corretto; reinvio con stesso `client_ref` non duplica, stesso `client_ref` da mittenti diversi crea due messaggi; `start` da sottocartella, junction o worktree di un agente si collega allo stesso broker; `max_hops`; `server_offline` senza autostart; client con un altro utente Windows rifiutato (test manuale); memoria idle con 3 client collegati.
+- **F2:** iscrizione a una stanza durante una sessione: l'evento `system` arriva nello stream e lo storico precedente è leggibile; una menzione da una stanza non iscritta arriva comunque; riconnessione a metà di una risposta `more: true` riparte senza buchi né duplicati; un agente vede via `mesh_inbox` anche i messaggi pubblici non indirizzati a lui, senza buchi quando c'è `more: true`; totale broker + 3 bridge ≤ 35 MiB misurato insieme, anche durante una `mesh_inbox` con backlog di 50 messaggi da 32 KiB (risposta ≤ 256 KiB, `more: true`); `mesh_inbox` marca `presented` solo quando viene chiamato e nessun messaggio diventa mai "letto" senza `reply_to`; `mesh_wait` annullato dal client termina subito; menzione ad agente non connesso resta `queued` e viene consegnata alla connessione; ACK perso, quindi ritrasmissione senza doppia presentazione; alias ambiguo rifiutato; `@all` limitato da `max_fanout`.
+- **F3:** claim rifiutato se ci sono modifiche non committate sui `paths` del task, avviso se riguardano altri file; claim concorrente, un solo vincitore; claim con dipendenza aperta rifiutato; `paths` sovrapposti rifiutati; file fuori scope rilevati; worktree con modifiche non committate non eliminato.
+- **F4:** due task puliti singolarmente rispetto a `<base>` ma in conflitto tra loro vengono rilevati dal preview cumulativo; `merge apply` produce lo stesso tree di `refs/agentmesh/preview`; un branch di task modificato dopo il preview obbliga a rifarlo; repo senza `main` usa il branch base rilevato; `merge apply` rifiutato con working tree sporco o base avanzata dopo il preview; reviewer uguale all'assegnatario rifiutato; preview senza effetti sul repo; conflitto genera un task `resolve`; `merge apply` senza conferma rifiutato.
+- **F5:** prompt con virgolette, `&`, `|`, `%VAR%` e newline arriva al worker identico e non esegue nulla; prompt > 32K funziona; `stop --drain` aspetta anche i task MCP finché non passano a `done`/`block`, e con timeout o Ctrl+C torna operativo senza terminare nulla; dopo `--force` un claim di un altro agente su un task `blocked` viene rifiutato finché non c'è `task release`; worker con exit ≠ 0, timeout, senza commit o in attesa di approvazione porta a `blocked`; `--force` preserva i worktree; un worker che genera processi figli (anche un nipote che si stacca) viene terminato per intero da timeout e `--force`, e dopo non resta alcun processo nel job; nessun worker parte con `auto_start = false`.
 
 ## Build
 
@@ -337,6 +366,8 @@ cargo build --release
 cargo test
 .\target\release\agentmesh.exe start
 ```
+
+Prerequisiti: Windows 10 o successivo, Rust stable, **git ≥ 2.38** (per `merge-tree --write-tree`; `start` controlla la versione e rifiuta di partire se è più vecchia), le CLI dei provider che si vogliono usare.
 
 Il pacchetto di rilascio è un solo `AgentMesh.exe`. Le CLI dei provider le installa l'utente. Profilo release: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 
@@ -356,4 +387,4 @@ Il pacchetto di rilascio è un solo `AgentMesh.exe`. Le CLI dei provider le inst
 
 ## Risultato atteso
 
-L'utente esegue `AgentMesh.exe start`. Claude Code, Copilot e OpenCode, aperti come al solito, hanno i tool `mesh_*` e si scrivono in `#general` con menzioni `@agent-id`, mentre l'utente vede ogni messaggio e lo stato reale di consegna. Quando dalla discussione nasce lavoro, un agente crea i task, altri li prendono e lavorano in worktree separati, un peer diverso li revisiona e l'utente conferma il merge. Il broker resta un processo piccolo e silenzioso finché qualcuno non lo ferma.
+L'utente esegue `AgentMesh.exe start`. Claude Code e OpenCode, e Copilot CLI se la fase 0 conferma il supporto MCP (altrimenti partecipa solo come worker headless), aperti come al solito, hanno i tool `mesh_*` e, quando hanno un turno, si scrivono in `#general` con menzioni `@agent-id`, mentre l'utente vede ogni messaggio e lo stato reale di consegna. Quando dalla discussione nasce lavoro, un agente crea i task, altri li prendono e lavorano in worktree separati, un peer diverso li revisiona e l'utente conferma il merge. Il broker resta un processo piccolo e silenzioso finché qualcuno non lo ferma.
