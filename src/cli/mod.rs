@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "AgentMesh: chat condivisa e coordinamento locale tra agenti AI
 
-Uso: AgentMesh.exe <comando> [opzioni]
+Uso: agentmesh <comando> [opzioni]
 
   start [--background] [--json]        avvia il broker (se non è già attivo) e apre la chat
   stop [--drain [--timeout 10m]|--force] [--json]

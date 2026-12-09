@@ -14,7 +14,7 @@ pub(super) fn instructions(agent: &str) {
         "{rules}
 
 Setup (una volta per agente, dalla cartella del repository, con il broker avviato):
-  AgentMesh.exe add {agent} --provider <claude|copilot|opencode>
+  agentmesh add {agent} --provider <claude|copilot|opencode>
 
 Il modo consigliato sono i plugin in AgentWorkers/Plugin (Claude Code, Copilot CLI, OpenCode): skill,
 server MCP e hook già pronti; l'id dell'agente arriva dalla variabile AGENTMESH_AGENT.

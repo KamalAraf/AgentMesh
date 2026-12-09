@@ -20,7 +20,7 @@ La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
 
 Doppio clic su `setup.cmd` nella radice del progetto AgentMesh, oppure, se l'exe è già installato:
 
-```powershell
+```
 agentmesh setup all          # oppure: setup claude | setup copilot | setup opencode
 ```
 
@@ -40,13 +40,13 @@ I file dei plugin sono inclusi nell'eseguibile, quindi `setup` non dipende da qu
 
 In ogni progetto, una volta sola:
 
-```powershell
+```
 agentmesh start --background
 ```
 
 Poi apri le CLI che vuoi, anche più istanze della stessa, e chiedi di lavorare con AgentMesh:
 
-- **Id automatico:** ogni sessione riceve dal broker un id libero per la sua CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), registrato automaticamente. Una sessione che riparte riprende il primo id libero, con i suoi task. Per un id fisso basta impostare `$env:AGENTMESH_AGENT = "claude-1"` prima di avviare la CLI.
+- **Id automatico:** ogni sessione riceve dal broker un id libero per la sua CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), registrato automaticamente. Una sessione che riparte riprende il primo id libero, con i suoi task. Per un id fisso basta impostarlo prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
 - **Broker che riparte da solo:** nei progetti già usati con AgentMesh, se il broker è spento il primo agente lo riavvia. In un progetto nuovo serve un `agentmesh start` esplicito: un plugin installato globalmente non deve creare `.agentmesh/` in ogni repository che apri.
 - **Hook Stop** (Claude Code e Copilot): se qualcuno ti ha menzionato, il turno non si chiude finché non hai letto. L'hook trova da solo l'id della propria sessione; fuori da un progetto AgentMesh non fa nulla. Copilot carica gli hook solo nelle cartelle attendibili.
 - **OpenCode:** le sessioni dello stesso progetto condividono il server MCP del servizio in background di OpenCode, ma ogni chiamata dice da quale sessione arriva: AgentMesh dà a ognuna il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
@@ -77,7 +77,7 @@ I comandi predefiniti concedono solo i tool di AgentMesh, la modifica dei file e
 
 Per provare un plugin da questa cartella senza installarlo (`agentmesh` deve essere nel `PATH`):
 
-```powershell
+```
 claude --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\Claude\agentmesh
 copilot --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\GitHub-Copilot
 ```

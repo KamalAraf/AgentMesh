@@ -80,21 +80,38 @@ pub fn check_git_version(cwd: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// I token non devono mai finire in un commit: `start` rifiuta se git non li ignora.
+/// Righe che `start` aggiunge al .gitignore del progetto quando mancano.
+const GITIGNORE_BLOCK: &str = "# AgentMesh: stato locale (token, log, worktree); si versiona solo agentmesh.toml\n.agentmesh/*\n!.agentmesh/agentmesh.toml\n";
+
+/// I token non devono mai finire in un commit. Se git non ignora `.agentmesh/`, AgentMesh aggiunge
+/// le sue righe in fondo al .gitignore del progetto (o lo crea). `start` rifiuta solo se i token
+/// restano visibili a git (per esempio perché già committati).
 pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
-    let ok = Command::new("git")
-        .args(["check-ignore", "-q", ".agentmesh/tokens.json"])
-        .current_dir(&repo.root)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        return Err(
-            ".agentmesh/tokens.json non è ignorato da git. Aggiungi queste righe a .gitignore:\n\n  .agentmesh/*\n  !.agentmesh/agentmesh.toml\n"
-                .to_string(),
-        );
+    let ignored = || {
+        Command::new("git")
+            .args(["check-ignore", "-q", ".agentmesh/tokens.json"])
+            .current_dir(&repo.root)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if ignored() {
+        return Ok(());
     }
-    Ok(())
+    let path = repo.root.join(".gitignore");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    if !current.contains(".agentmesh/*") {
+        let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+        let gap = if current.is_empty() { "" } else { "\n" };
+        std::fs::write(&path, format!("{current}{sep}{gap}{GITIGNORE_BLOCK}"))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        eprintln!("AgentMesh: aggiunte a .gitignore le righe per .agentmesh/ (ricordati di committarlo)");
+        if ignored() {
+            return Ok(());
+        }
+    }
+    Err(".agentmesh/tokens.json è visibile a git (forse è già stato committato): toglilo con \
+`git rm --cached .agentmesh/tokens.json` e controlla le regole del .gitignore"
+        .to_string())
 }
 
 pub fn current_branch(root: &Path) -> Option<String> {

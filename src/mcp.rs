@@ -1,5 +1,5 @@
 //! Bridge MCP: server JSON-RPC 2.0 su stdio che un client AI (Claude Code, Copilot CLI,
-//! OpenCode) avvia con `AgentMesh.exe mcp --agent <id>`. Traduce i tool in richieste al broker.
+//! OpenCode) avvia con `agentmesh mcp --agent <id>`. Traduce i tool in richieste al broker.
 
 use crate::client::{self, Client, ClientError, Ident};
 use crate::repo::Repo;
@@ -15,7 +15,7 @@ const MAX_STDIN_LINE: usize = 1024 * 1024;
 /// di OpenCode) dice da quale sessione arriva la chiamata: ogni sessione ha il suo id AgentMesh.
 const SESSION_META: &[&str] = &["ai.opencode/sessionID"];
 
-/// Regole per gli agenti: stesse parole nel campo `instructions`, in `AgentMesh.exe instructions`
+/// Regole per gli agenti: stesse parole nel campo `instructions`, in `agentmesh instructions`
 /// e (in forma breve) nelle descrizioni dei tool, perché non tutti i client passano `instructions`.
 pub fn agent_rules(agent: &str) -> String {
     format!(
@@ -220,7 +220,10 @@ fn tool_result(text: String, is_error: bool) -> Value {
 /// Messaggio d'errore utile al modello (che spesso lo riferirà all'utente).
 fn explain(e: &ClientError) -> String {
     match e {
-        ClientError::Offline => "AgentMesh non è in esecuzione per questo repository. Chiedi all'utente di avviarlo con `AgentMesh.exe start`.".to_string(),
+        ClientError::Offline => {
+            "AgentMesh non è in esecuzione per questo repository. Chiedi all'utente di avviarlo con `agentmesh start`."
+                .to_string()
+        }
         other => other.to_string(),
     }
 }

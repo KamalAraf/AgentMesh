@@ -13,6 +13,11 @@ Thumbs.db
 .env
 .env.*
 *.local
+*.pem
+*.key
+
+# Impostazioni personali di Claude Code (permessi locali)
+.claude/settings.local.json
 
 # AgentMesh: stato locale della sessione (log, token, worktree); si versiona solo agentmesh.toml
 .agentmesh/*

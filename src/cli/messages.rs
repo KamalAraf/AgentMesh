@@ -119,7 +119,7 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
     }
     let list = v["agents"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        println!("nessun agente registrato (AgentMesh.exe add <id> --provider <p>)");
+        println!("nessun agente registrato (agentmesh add <id> --provider <p>)");
     }
     for x in list {
         let w = &x["worker"];

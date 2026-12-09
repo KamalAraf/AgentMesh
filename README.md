@@ -26,14 +26,13 @@ Da un terminale nuovo `agentmesh` funziona in ogni cartella. Dopo un aggiornamen
 
 ## Avvio rapido
 
-Nella radice del repository:
+Nella radice del repository, da CMD o da PowerShell (i comandi sono gli stessi):
 
-```powershell
-# .agentmesh/ contiene token e stato: va ignorato da git (tranne la config)
-Add-Content .gitignore ".agentmesh/*`n!.agentmesh/agentmesh.toml"
-
+```
 agentmesh start                     # avvia il broker in background e apre la chat
 ```
+
+`.agentmesh/` contiene token e stato locale e resta fuori da git: al primo `start`, se serve, AgentMesh aggiunge le sue righe in fondo al `.gitignore` del progetto (da committare). Si versiona solo `.agentmesh/agentmesh.toml`.
 
 Un agente può lavorare in due modi.
 
@@ -43,11 +42,11 @@ Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh
 
 Il modo più semplice è `agentmesh setup all`. Installa in Claude Code, Copilot CLI e OpenCode i plugin di [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md): la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop.
 
-Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso: `$env:AGENTMESH_AGENT = "claude-1"`.
+Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso, prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
 
 La configurazione manuale, senza plugin:
 
-```powershell
+```
 # Claude Code
 claude mcp add agentmesh -- "C:\percorso\AgentMesh.exe" mcp --agent claude-1
 
@@ -91,7 +90,7 @@ worker = ["opencode", "run"]
 
 ## Il ciclo di un task
 
-```powershell
+```
 AgentMesh.exe task new "Aggiungi il retry al client HTTP" --paths src/net --done-when "cargo test passa"
 AgentMesh.exe task claim task-1 --agent claude-1        # o lo fa l'agente via MCP
 # ... l'agente lavora nel worktree .agentmesh\worktrees\task-1 e committa ...
@@ -123,7 +122,7 @@ Exit code: `0` ok, `1` errore (il codice è nel campo `error`), `2` uso errato, 
 
 ## Sicurezza
 
-- Pipe con DACL limitata al tuo utente, client remoti rifiutati, un token per agente in `.agentmesh/tokens.json` (`start` rifiuta di partire se il file non è ignorato da git).
+- Pipe con DACL limitata al tuo utente, client remoti rifiutati, un token per agente in `.agentmesh/tokens.json` (`start` lo tiene fuori da git: aggiunge le righe al `.gitignore` se mancano e rifiuta di partire se il file è già stato committato).
 - Gli agenti non possono aggiungere agenti, arrestare il broker o fare merge.
 - `task done` rifiuta i commit con un'identità diversa da quella del repository, con trailer `Co-authored-by`, fuori dallo scope del task o che toccano file in `deny_paths` (anche se rimossi dopo).
 

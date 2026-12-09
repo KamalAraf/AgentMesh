@@ -19,11 +19,29 @@ fn offline_commands_fail_and_never_autostart() {
 }
 
 #[test]
-fn start_refuses_when_tokens_are_not_ignored() {
+fn start_keeps_its_state_out_of_git_by_itself() {
     let r = TestRepo::new("noignore", false);
+    std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
+    std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "").unwrap();
+    assert!(r.run(&["start", "--background"]).status.success());
+    // le righe finiscono nel .gitignore del progetto, dopo quelle esistenti
+    let gi = std::fs::read_to_string(r.dir.join(".gitignore")).unwrap();
+    assert!(gi.starts_with("target/\n\n# AgentMesh") && gi.ends_with("!.agentmesh/agentmesh.toml\n"), "{gi}");
+    let status = common::git(&r.dir, &["status", "--porcelain", "--untracked-files=all"]);
+    assert_eq!(status, " M .gitignore\n?? .agentmesh/agentmesh.toml");
+    assert!(r.run(&["stop"]).status.success());
+    assert!(r.run(&["start", "--background"]).status.success());
+    assert_eq!(std::fs::read_to_string(r.dir.join(".gitignore")).unwrap(), gi, "nessun doppione");
+    assert!(r.run(&["stop"]).status.success());
+}
+
+#[test]
+fn start_refuses_when_tokens_are_already_committed() {
+    let r = TestRepo::new("tracked", false);
+    common::commit_file(&r.dir, ".agentmesh/tokens.json", "{}", "oops");
     let out = r.run(&["start", "--background"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("non è ignorato da git"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("git rm --cached"), "{out:?}");
 }
 
 #[test]
@@ -268,12 +286,12 @@ fn mcp_bridge_explains_offline_broker() {
         resp[1]["result"]["content"][0]["text"].as_str().unwrap().to_string()
     };
     // agente mai registrato: il modello viene indirizzato a `add`
-    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("AgentMesh.exe add claude-1"));
+    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("agentmesh add claude-1"));
     // agente registrato ma broker spento: il modello viene indirizzato a `start`
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
     r.ok(&["stop"]);
-    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("AgentMesh.exe start"));
+    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("agentmesh start"));
 }
 
 #[test]

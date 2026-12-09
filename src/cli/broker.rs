@@ -38,7 +38,7 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
         println!("AgentMesh avviato in background (pid {pid}) per {}", repo.root.display());
     }
     if a.has("background") {
-        println!("apri la chat con `AgentMesh.exe chat`, arresta con `AgentMesh.exe stop`");
+        println!("apri la chat con `agentmesh chat`, arresta con `agentmesh stop`");
         return Ok(());
     }
     chat::run(repo).map_err(Fail::Other)

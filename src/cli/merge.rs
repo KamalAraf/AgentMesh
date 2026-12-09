@@ -69,7 +69,7 @@ fn print(v: &Value, as_json: bool) {
     } else if let Some(steps) = v["steps"].as_array() {
         let ids: Vec<&str> = steps.iter().filter_map(Value::as_str).collect();
         println!("preview pulito: {} -> {}", ids.join(", "), v["ref"].as_str().unwrap_or(""));
-        println!("applicalo con `AgentMesh.exe merge apply`");
+        println!("applicalo con `agentmesh merge apply`");
     }
     if let Some(m) = v["merged"].as_array() {
         let ids: Vec<&str> = m.iter().filter_map(Value::as_str).collect();

@@ -23,7 +23,7 @@ impl std::fmt::Display for ClientError {
         match self {
             ClientError::Offline => write!(
                 f,
-                "server_offline: AgentMesh non è in esecuzione per questo repository (avvialo con `AgentMesh.exe start`)"
+                "server_offline: AgentMesh non è in esecuzione per questo repository (avvialo con `agentmesh start`)"
             ),
             ClientError::Io(e) => write!(f, "errore di comunicazione con il broker: {e}"),
             ClientError::Api { code, message } => write!(f, "{code}: {message}"),
@@ -120,14 +120,13 @@ impl Client {
 
 /// Token di un agente, letto da `.agentmesh/tokens.json` (mai dalla config del client MCP).
 pub fn load_token(repo: &Repo, agent: &str) -> Result<String, String> {
-    let data = std::fs::read_to_string(repo.tokens_path()).map_err(|_| {
-        format!("nessun token per '{agent}': registralo con `AgentMesh.exe add {agent} --provider ...`")
-    })?;
+    let data = std::fs::read_to_string(repo.tokens_path())
+        .map_err(|_| format!("nessun token per '{agent}': registralo con `agentmesh add {agent} --provider ...`"))?;
     let map: Value = serde_json::from_str(&data).map_err(|e| format!("tokens.json non valido: {e}"))?;
     map[agent]
         .as_str()
         .map(String::from)
-        .ok_or_else(|| format!("agente '{agent}' non registrato: usa `AgentMesh.exe add {agent} --provider ...`"))
+        .ok_or_else(|| format!("agente '{agent}' non registrato: usa `agentmesh add {agent} --provider ...`"))
 }
 
 #[cfg(test)]

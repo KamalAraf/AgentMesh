@@ -149,7 +149,7 @@ fn print_agents(c: &mut Client) -> Result<(), ClientError> {
     let v = c.call(json!({"op": "agents"}))?;
     let list = v["agents"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        println!("nessun agente registrato (AgentMesh.exe add <id> --provider <p>)");
+        println!("nessun agente registrato (agentmesh add <id> --provider <p>)");
     }
     for a in list {
         println!(
@@ -165,7 +165,7 @@ fn print_agents(c: &mut Client) -> Result<(), ClientError> {
 const HELP: &str = "Scrivi e premi Invio per pubblicare in #general; @agent-id per menzionare.\n\
   /room <nome>   cambia stanza di scrittura      /reply <msg-N> <testo>   rispondi a un messaggio\n\
   /agents        elenco agenti                   /status                  stato del broker\n\
-  /task ...      come `AgentMesh.exe task ...`, per esempio /task new \"titolo\" --paths src/net\n\
+  /task ...      come `agentmesh task ...`, per esempio /task new \"titolo\" --paths src/net\n\
   /review ...    /merge preview    /merge apply --yes\n\
   /quit          esci (il broker resta attivo)";
 
