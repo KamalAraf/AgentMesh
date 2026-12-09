@@ -398,6 +398,76 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// PATH con `dir` in fondo, oppure None se c'è già (confronto senza maiuscole né `\` finale).
+pub fn path_with(current: &str, dir: &str) -> Option<String> {
+    let norm = |p: &str| p.trim().trim_end_matches(['\\', '/']).to_lowercase();
+    if current.split(';').any(|p| norm(p) == norm(dir)) {
+        return None;
+    }
+    let base = current.trim_end_matches(';');
+    Some(if base.is_empty() { dir.to_string() } else { format!("{base};{dir}") })
+}
+
+/// Aggiunge `dir` al PATH dell'utente (HKCU\Environment, niente permessi di amministratore).
+/// Il tipo del valore resta quello che era, così le voci con %VARIABILI% continuano a funzionare.
+/// Restituisce false se c'era già. I terminali già aperti vedono il cambio solo se riaperti.
+pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let check = |rc: u32| if rc == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(rc as i32)) };
+    let (subkey, name) = (wide("Environment"), wide("Path"));
+    let mut key: HKEY = null_mut();
+    // SAFETY: argomenti validi; la chiave si chiude sempre prima di uscire.
+    check(unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut key) })?;
+    let result = (|| -> io::Result<bool> {
+        let (mut kind, mut size) = (REG_EXPAND_SZ, 0u32);
+        // SAFETY: prima chiamata solo per la dimensione, seconda in un buffer di quella dimensione.
+        let rc = unsafe { RegQueryValueExW(key, name.as_ptr(), null(), &mut kind, null_mut(), &mut size) };
+        let current = if rc == ERROR_FILE_NOT_FOUND {
+            kind = REG_EXPAND_SZ;
+            String::new()
+        } else {
+            check(rc)?;
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+            check(unsafe {
+                RegQueryValueExW(key, name.as_ptr(), null(), &mut kind, buf.as_mut_ptr().cast(), &mut size)
+            })?;
+            buf.truncate(size as usize / 2);
+            String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string()
+        };
+        let Some(updated) = path_with(&current, dir) else { return Ok(false) };
+        let data = wide(&updated);
+        check(unsafe { RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr().cast(), (data.len() * 2) as u32) })?;
+        Ok(true)
+    })();
+    // SAFETY: chiave aperta sopra.
+    unsafe { RegCloseKey(key) };
+    if result.as_ref().is_ok_and(|added| *added) {
+        // Avvisa Esplora risorse: i nuovi terminali aperti da lì vedono subito il PATH nuovo.
+        let env = wide("Environment");
+        // SAFETY: messaggio standard con una stringa valida per tutta la chiamata.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                env.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                5000,
+                null_mut(),
+            )
+        };
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +515,12 @@ mod tests {
     fn local_time_format() {
         assert_eq!(local_hms("garbage"), "garbage");
         assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
+    }
+
+    #[test]
+    fn path_is_extended_only_once() {
+        assert_eq!(path_with("", "C:\\a").as_deref(), Some("C:\\a"));
+        assert_eq!(path_with("C:\\x;", "C:\\a").as_deref(), Some("C:\\x;C:\\a"));
+        assert_eq!(path_with("C:\\x;c:\\A\\;%USERPROFILE%\\b", "C:\\a"), None, "già presente");
     }
 }

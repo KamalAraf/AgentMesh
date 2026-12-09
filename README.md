@@ -11,15 +11,18 @@ Un solo eseguibile Windows (`AgentMesh.exe`) che fa lavorare insieme più agenti
 
 Il broker è locale e parte su richiesta: una named pipe accessibile solo al tuo utente e rifiutata ai client remoti. Lo stato è un log di eventi in `.agentmesh/events.jsonl`.
 
-## Requisiti e build
+## Requisiti e installazione
 
 - Windows 10/11, git ≥ 2.38 (serve `merge-tree --write-tree`).
 - Rust stabile (edizione 2024).
 
-```powershell
-cargo build --release
-# target\release\agentmesh.exe: mettilo nel PATH come AgentMesh.exe
-```
+Doppio clic su `setup.cmd`, oppure da terminale `.\setup.cmd` (`.\setup.cmd claude` per una sola CLI). Senza permessi di amministratore:
+
+- compila la release;
+- copia `agentmesh.exe` in `%LOCALAPPDATA%\AgentMesh\bin` e aggiunge la cartella al PATH dell'utente;
+- installa i plugin in Claude Code, Copilot CLI e OpenCode.
+
+Da un terminale nuovo `agentmesh` funziona in ogni cartella. Dopo un aggiornamento del codice basta rilanciare `setup.cmd`.
 
 ## Avvio rapido
 
@@ -29,8 +32,7 @@ Nella radice del repository:
 # .agentmesh/ contiene token e stato: va ignorato da git (tranne la config)
 Add-Content .gitignore ".agentmesh/*`n!.agentmesh/agentmesh.toml"
 
-AgentMesh.exe setup all             # una volta: plugin per Claude Code, Copilot CLI e OpenCode
-AgentMesh.exe start                 # avvia il broker in background e apre la chat
+agentmesh start                     # avvia il broker in background e apre la chat
 ```
 
 Un agente può lavorare in due modi.

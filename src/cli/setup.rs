@@ -57,7 +57,13 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
         Some("opencode") => &["opencode"],
         _ => return Err("setup: indica claude, copilot, opencode oppure all".into()),
     };
-    let exe = install_exe(&data_dir()?.join("bin"))?;
+    let bin = data_dir()?.join("bin");
+    let exe = install_exe(&bin)?;
+    match crate::win::add_to_user_path(&bin.display().to_string()) {
+        Ok(true) => println!("PATH: aggiunto {} (vale nei terminali aperti da adesso)", bin.display()),
+        Ok(false) => println!("PATH: {} c'è già", bin.display()),
+        Err(e) => println!("PATH: non aggiornato ({e}); aggiungi a mano {}", bin.display()),
+    }
     // Barre normali: valide sia in bash sia in PowerShell, nessun escape nei JSON.
     let exe = exe.display().to_string().replace('\\', "/");
     let base = data_dir()?.join("plugins");

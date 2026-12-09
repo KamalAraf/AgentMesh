@@ -18,7 +18,7 @@ La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
 
 ## Installazione
 
-Un comando per tutte e tre le CLI:
+Doppio clic su `setup.cmd` nella radice del progetto AgentMesh, oppure, se l'exe è già installato:
 
 ```powershell
 agentmesh setup all          # oppure: setup claude | setup copilot | setup opencode
@@ -26,6 +26,7 @@ agentmesh setup all          # oppure: setup claude | setup copilot | setup open
 
 `setup` fa queste cose:
 
+- aggiunge `%LOCALAPPDATA%\AgentMesh\bin` al PATH dell'utente (una volta sola, senza toccare le altre voci);
 - copia l'eseguibile in `%LOCALAPPDATA%\AgentMesh\bin` (così `cargo build` non trova mai l'exe bloccato dalle CLI aperte);
 - scrive i plugin in `%LOCALAPPDATA%\AgentMesh\plugins`;
 - li registra nelle CLI:
