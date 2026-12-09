@@ -451,6 +451,15 @@ Conseguenze per il piano:
 - output `--json` per tutti i comandi, rotazione dei log, `deny_paths`, messaggi d'errore curati
 - build release, misure in CI (dimensione dell'exe, memoria idle), README con setup MCP per i 3 provider
 
+#### Note di implementazione fase 6 (completata il 2026-12-09)
+
+- **`--json` ovunque:** ogni comando stampa una riga JSON; anche gli errori, su stdout, come `{"ok":false,"error":<codice>,"message":…}`. Exit code: 0 ok, 1 errore del broker o generico, 2 uso errato, 3 broker offline. `start --json` non apre la chat.
+- **`deny_paths`** (in `agentmesh.toml`, default `.env*`, `*.pem`, `*.key`): `task done` rifiuta un branch se **qualsiasi** commit tocca quei file, anche se poi li rimuove, perché il segreto resterebbe nella storia. Il prompt dei worker non contiene mai il contenuto dei file, e le regole gli vietano di leggerli. Pattern senza `/` sul nome del file, con `/` sul percorso; con una config illeggibile valgono i default.
+- **Log:** `events.jsonl` è la fonte di verità e non si ruota. `broker.log` si ricrea a ogni avvio; i log dei worker in `.agentmesh/logs` si limitano ai 100 più recenti. Nessun token compare in log, eventi o output.
+- **Misure (release, 2026-12-09):** exe di 807 KiB; broker a riposo con 5,9 MiB di working set, 0,9 MiB privati e 4 thread. Misurate in locale: una pipeline CI non c'è ancora.
+- **README** con build, avvio, setup MCP per Claude Code, Copilot CLI e OpenCode, config dei worker, ciclo dei task, `--json` e sicurezza.
+- **Non fatto:** `merge preview --test` (facoltativo) e la CI. Le integrazioni per CLI (plugin, skill, hook per Claude, Copilot, OpenCode, Gemini, Codex, Qwen) sono il passo successivo.
+
 ## Test
 
 Ogni fase porta i propri test. La logica pura in `model.rs` usa unit test, il resto test di integrazione con broker reale su una pipe temporanea.

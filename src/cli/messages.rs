@@ -147,6 +147,10 @@ pub(super) fn add(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let id = a.pos.first().ok_or_else(|| Fail::Usage("add: manca l'agent-id".into()))?;
     let provider = a.get("provider").ok_or_else(|| Fail::Usage("add: manca --provider".into()))?;
     let v = user(repo)?.call(json!({"op": "add", "agent": id, "provider": provider}))?;
+    if a.has("json") {
+        println!("{v}");
+        return Ok(());
+    }
     println!(
         "agente {} registrato (provider {}). Il token è in .agentmesh/tokens.json, ignorato da git.",
         v["agent"].as_str().unwrap_or(id),

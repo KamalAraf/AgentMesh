@@ -167,7 +167,22 @@ pub fn ensure_worktree(repo: &Repo, task: &Task, base: &str) -> Result<Worktree,
 }
 
 /// Controlli di `task done`. Errore = il task resta `running`; Ok = avvisi da mostrare.
-pub fn check_done(repo: &Repo, task: &Task) -> Result<Vec<String>, String> {
+/// Glob minimo: `*` vale qualsiasi sequenza. Un pattern senza `/` si confronta con il nome del
+/// file, uno con `/` con il percorso intero.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', rest)) => (0..=s.len()).any(|i| go(rest, &s[i..])),
+            Some((c, rest)) => s.first().is_some_and(|x| x.eq_ignore_ascii_case(c)) && go(rest, &s[1..]),
+        }
+    }
+    let target = if pattern.contains('/') { path } else { path.rsplit('/').next().unwrap_or(path) };
+    go(pattern.as_bytes(), target.as_bytes())
+}
+
+/// `deny` sono i pattern dei file segreti (`deny_paths`): nessun commit del task può toccarli.
+pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<String>, String> {
     let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) else {
         return Err("il task non ha un branch: fai prima claim".into());
     };
@@ -191,6 +206,18 @@ pub fn check_done(repo: &Repo, task: &Task) -> Result<Vec<String>, String> {
         .lines()
         .map(String::from)
         .collect();
+    // Tutti i file toccati da qualsiasi commit: un segreto aggiunto e poi tolto resta nella storia.
+    let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
+    let mut secrets: Vec<&str> =
+        touched.lines().filter(|f| !f.is_empty() && deny.iter().any(|p| glob_match(p, f))).collect();
+    secrets.sort_unstable();
+    secrets.dedup();
+    if !secrets.is_empty() {
+        return Err(format!(
+            "i commit toccano file protetti da deny_paths ({}): riscrivi i commit del branch senza quei file",
+            secrets.join(", ")
+        ));
+    }
     let outside = out_of_scope(&files, &task.paths);
     if !outside.is_empty() {
         return Err(format!(
@@ -258,6 +285,14 @@ pub fn remove_worktree(repo: &Repo, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deny_globs() {
+        assert!(glob_match(".env*", "src/.env.local") && glob_match(".env*", ".env"));
+        assert!(glob_match("*.pem", "certs/Server.PEM") && glob_match("*.key", "a.key"));
+        assert!(!glob_match("*.key", "src/key.rs") && !glob_match(".env*", "src/my.env"));
+        assert!(glob_match("config/*.json", "config/prod.json") && !glob_match("config/*.json", "prod.json"));
+    }
 
     #[test]
     fn ids() {

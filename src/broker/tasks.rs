@@ -294,7 +294,7 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
         }
         t
     };
-    let warnings = task::check_done(&shared.repo, &before).map_err(|m| err("not_ready", m))?;
+    let warnings = task::check_done(&shared.repo, &before, &crate::worker::deny_paths(&shared.repo)).map_err(|m| err("not_ready", m))?;
     let mut st = State::lock(shared);
     unchanged(&st, &before)?;
     let mut t = before;

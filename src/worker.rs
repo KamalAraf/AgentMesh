@@ -17,8 +17,14 @@ const DEFAULT_TIMEOUT_S: u64 = 20 * 60;
 const ALLOW_ALL_FLAGS: &[&str] =
     &["--allow-all-tools", "--allow-all", "--yolo", "--dangerously-skip-permissions", "--allow-all-paths"];
 
+const DEFAULT_DENY_PATHS: &[&str] = &[".env*", "*.pem", "*.key"];
+
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct Config {
+    /// File segreti: mai nei commit dei task, mai letti dai worker.
+    #[serde(default)]
+    deny_paths: Option<Vec<String>>,
     #[serde(default)]
     agents: BTreeMap<String, AgentConfig>,
 }
@@ -49,15 +55,27 @@ pub fn config_path(repo: &Repo) -> PathBuf {
     repo.dir.join("agentmesh.toml")
 }
 
+fn load(repo: &Repo) -> Result<Config, String> {
+    let path = config_path(repo);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{} non valido: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Pattern `deny_paths`; con una config illeggibile valgono i default (mai meno protezione).
+pub fn deny_paths(repo: &Repo) -> Vec<String> {
+    load(repo)
+        .ok()
+        .and_then(|c| c.deny_paths)
+        .unwrap_or_else(|| DEFAULT_DENY_PATHS.iter().map(|s| s.to_string()).collect())
+}
+
 /// Config del worker di un agente; None se l'agente non ha un worker (agente MCP).
 pub fn agent_config(repo: &Repo, agent: &str) -> Result<Option<AgentConfig>, String> {
     let path = config_path(repo);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let cfg: Config = toml::from_str(&text).map_err(|e| format!("{} non valido: {e}", path.display()))?;
+    let cfg = load(repo)?;
     match cfg.agents.get(agent) {
         Some(a) if a.worker.is_empty() => Err(format!("{}: worker di '{agent}' vuoto", path.display())),
         other => Ok(other.cloned()),
@@ -112,7 +130,7 @@ pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
 }
 
 /// Il prompt del worker: task, regole e messaggi non letti del thread.
-pub fn prompt(t: &Task, agent: &str, worktree: &Path, unread: &str) -> String {
+pub fn prompt(t: &Task, agent: &str, worktree: &Path, unread: &str, deny: &[String]) -> String {
     let mut s = format!(
         "Sei {agent}, un agente headless di AgentMesh. Lavora in autonomia sul task qui sotto, poi termina.\n\n\
 Task: {id} - {title}\n",
@@ -128,13 +146,15 @@ Branch: {branch}\n\
 File che puoi modificare: {paths}\n\n\
 Regole:\n\
 - Modifica solo quei file e solo in questo worktree. Non cambiare branch, non fare push.\n\
+- Non leggere, copiare né committare file segreti ({deny}).\n\
 - Committa il lavoro con git in questo worktree, con l'identità git già configurata (non cambiarla) e senza \
 trailer Co-authored-by; aggiungi al messaggio il trailer `AgentMesh-Agent: {agent}`.\n\
 - Quando hai finito termina con un breve riepilogo: AgentMesh lo pubblica nel thread del task e manda il \
 lavoro in review. Se non riesci a completarlo, spiega perché e termina.\n",
         wt = worktree.display(),
         branch = t.branch.as_deref().unwrap_or("?"),
-        paths = t.paths.join(", ")
+        paths = t.paths.join(", "),
+        deny = deny.join(", ")
     );
     if !unread.is_empty() {
         s += &format!("\nMessaggi per te dalla chat di AgentMesh:\n{unread}\n");

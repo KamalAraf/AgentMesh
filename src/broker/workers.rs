@@ -15,6 +15,8 @@ use std::time::Duration;
 
 /// Coda dell'output del worker che si conserva (il resto è nel log del provider, se c'è).
 const OUTPUT_TAIL: usize = 64 * 1024;
+/// Log dei worker conservati in .agentmesh/logs.
+const MAX_LOGS: usize = 100;
 
 pub(super) struct Worker {
     job: Arc<Job>,
@@ -47,9 +49,10 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
         .filter(|v| v["messages"].as_array().is_some_and(|m| !m.is_empty()))
         .map(|v| crate::mcp::format_messages(&v, agent))
         .unwrap_or_default();
-    let prompt = worker::prompt(t, agent, &wt, &unread);
+    let prompt = worker::prompt(t, agent, &wt, &unread, &worker::deny_paths(&shared.repo));
     let logs = shared.repo.dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+    prune_logs(&logs, MAX_LOGS);
     let log_path = logs.join(format!("{}-{}.log", t.id, State::lock(shared).log.last_seq()));
     let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
     let argv = worker::expand(&cfg.worker, &wt, &t.id, agent);
@@ -60,6 +63,24 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     let (id, a, timeout) = (t.id.clone(), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
     std::thread::spawn(move || supervise(sh, id, a, child, job, prompt, timeout, log_path));
     Ok(pid)
+}
+
+/// Rotazione: restano solo i `keep` log più recenti (la cartella contiene solo log dei worker).
+fn prune_logs(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut logs: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(_, p)| p.extension().is_some_and(|x| x == "log"))
+        .collect();
+    if logs.len() < keep {
+        return;
+    }
+    logs.sort();
+    // Si fa posto anche per il log che sta per nascere.
+    for (_, p) in &logs[..=logs.len() - keep] {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Legge tutto lo stdout (così il worker non si blocca mai su una pipe piena) e ne tiene la coda.
@@ -219,6 +240,22 @@ pub(super) fn describe(shared: &Shared, agent: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_keeps_the_newest_logs() {
+        let dir = std::env::temp_dir().join(format!("agentmesh-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("task-{i}.log")), "x").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        prune_logs(&dir, 3);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["task-3.log", "task-4.log"], "2 vecchi + il nuovo in arrivo = 3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tail_keeps_the_end_on_a_char_boundary() {

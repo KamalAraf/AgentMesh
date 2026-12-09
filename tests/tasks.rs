@@ -141,6 +141,19 @@ fn done_requires_clean_in_scope_commits_by_the_user() {
 }
 
 #[test]
+fn done_refuses_secrets_even_if_removed_later() {
+    let r = setup("secrets");
+    r.ok(&["task", "new", "Config", "--paths", "src"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "a-1"]);
+    let wt = r.worktree("task-1");
+    agent_commit(&wt, "src/.env", "a-1");
+    git(&wt, &["rm", "-q", "src/.env"]);
+    git(&wt, &["commit", "-q", "-m", "chore: togli il segreto\n\nAgentMesh-Agent: a-1"]);
+    let e = r.err(&["task", "done", "task-1", "--agent", "a-1"]);
+    assert!(e.contains("deny_paths") && e.contains("src/.env"), "{e}");
+}
+
+#[test]
 fn scope_is_measured_from_the_fork_point_even_if_base_moves() {
     let r = setup("scope");
     r.ok(&["task", "new", "Rete", "--paths", "src"]);
@@ -285,4 +298,18 @@ fn drain_waits_for_running_tasks_and_cancels_on_timeout() {
     let out = stopper.join().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(r.run(&["status"]).status.code(), Some(3), "broker arrestato");
+}
+
+#[test]
+fn json_errors_are_one_line_on_stdout_with_a_stable_code() {
+    let r = setup("jsonerr");
+    let out = r.run(&["task", "show", "task-9", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["ok"].as_bool(), v["error"].as_str()), (Some(false), Some("unknown_task")));
+    let out = r.run(&["task", "frobnica", "--json"]);
+    assert_eq!(out.status.code(), Some(2), "errore d'uso, rilevato dal client");
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"], "usage");
+    let v: Value = serde_json::from_str(r.ok(&["start", "--json"]).trim()).unwrap();
+    assert_eq!(v["already_running"], true);
 }

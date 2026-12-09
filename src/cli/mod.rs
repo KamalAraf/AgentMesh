@@ -15,8 +15,8 @@ const USAGE: &str = "AgentMesh: chat condivisa e coordinamento locale tra agenti
 
 Uso: AgentMesh.exe <comando> [opzioni]
 
-  start [--background]                 avvia il broker (se non è già attivo) e apre la chat
-  stop [--drain [--timeout 10m]|--force]
+  start [--background] [--json]        avvia il broker (se non è già attivo) e apre la chat
+  stop [--drain [--timeout 10m]|--force] [--json]
                                        arresta il broker
   status [--json]                      stato del broker
   chat                                 apre la chat sul broker già attivo
@@ -25,7 +25,7 @@ Uso: AgentMesh.exe <comando> [opzioni]
   inbox [agent-id] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
                                        senza agente: ultimi messaggi; con agente: il suo stream
   agents [--json]                      agenti registrati
-  add <agent-id> --provider <claude|copilot|opencode|...>
+  add <agent-id> --provider <claude|copilot|opencode|...> [--json]
                                        registra un agente e ne genera il token
   mcp --agent <id> [--repo <path>]     server MCP stdio (lo avvia il client AI, non l'utente)
   instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
@@ -91,6 +91,8 @@ impl Args {
 enum Fail {
     Usage(String),
     Offline,
+    /// Errore del broker, con il suo codice stabile (per `--json`).
+    Api { code: String, message: String },
     Other(String),
 }
 
@@ -98,6 +100,7 @@ impl From<ClientError> for Fail {
     fn from(e: ClientError) -> Self {
         match e {
             ClientError::Offline => Fail::Offline,
+            ClientError::Api { code, message } => Fail::Api { code, message },
             other => Fail::Other(other.to_string()),
         }
     }
@@ -113,7 +116,18 @@ impl Fail {
     fn message(&self) -> String {
         match self {
             Fail::Usage(m) | Fail::Other(m) => m.clone(),
+            Fail::Api { code, message } => format!("{code}: {message}"),
             Fail::Offline => ClientError::Offline.to_string(),
+        }
+    }
+
+    /// Codice stabile ed exit code.
+    fn code(&self) -> (&str, u8) {
+        match self {
+            Fail::Usage(_) => ("usage", 2),
+            Fail::Offline => ("server_offline", 3),
+            Fail::Api { code, .. } => (code, 1),
+            Fail::Other(_) => ("error", 1),
         }
     }
 }
@@ -170,21 +184,19 @@ pub fn run() -> ExitCode {
         return ExitCode::from(2);
     };
     let result = Args::parse(&raw[1..]).map_err(Fail::Usage).and_then(|args| dispatch(&cmd, &args));
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(Fail::Usage(m)) => {
-            eprintln!("{m}\n\n{USAGE}");
-            ExitCode::from(2)
-        }
-        Err(Fail::Offline) => {
-            eprintln!("{}", ClientError::Offline);
-            ExitCode::from(3)
-        }
-        Err(Fail::Other(m)) => {
-            eprintln!("errore: {m}");
-            ExitCode::from(1)
+    let Err(f) = result else { return ExitCode::SUCCESS };
+    let (code, exit) = f.code();
+    if raw.iter().any(|a| a == "--json") {
+        // Con --json anche gli errori sono una riga JSON su stdout, per gli script.
+        println!("{}", serde_json::json!({"ok": false, "error": code, "message": f.message()}));
+    } else {
+        match &f {
+            Fail::Usage(m) => eprintln!("{m}\n\n{USAGE}"),
+            Fail::Offline => eprintln!("{}", f.message()),
+            _ => eprintln!("errore: {}", f.message()),
         }
     }
+    ExitCode::from(exit)
 }
 
 fn find_repo() -> Result<Repo, Fail> {
@@ -206,7 +218,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
             let repo = find_repo()?;
             crate::broker::run(repo).map_err(Fail::Other)
         }
-        "start" => broker::start(&find_repo()?, a.has("background")),
+        "start" => broker::start(&find_repo()?, a),
         "stop" => broker::stop(&find_repo()?, a),
         "status" => broker::status(&find_repo()?, a.has("json")),
         "chat" => crate::chat::run(&find_repo()?).map_err(Fail::Other),

@@ -9,21 +9,25 @@ use crate::win;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-pub(super) fn start(repo: &Repo, background: bool) -> Result<(), Fail> {
+/// Con `--json` non apre la chat: stampa pid e se il broker era già attivo.
+pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
     repo::check_git_version(&repo.root)?;
     repo::check_tokens_ignored(repo)?;
-    match Client::connect(repo, &Ident::User) {
-        Ok(mut c) => {
-            let s = c.call(json!({"op": "status"}))?;
-            println!("AgentMesh è già attivo (pid {}, sessione {})", s["pid"], s["session_id"].as_str().unwrap_or("?"));
-        }
-        Err(ClientError::Offline) => {
-            let pid = spawn_broker(repo)?;
-            println!("AgentMesh avviato in background (pid {pid}) per {}", repo.root.display());
-        }
+    let (pid, already) = match Client::connect(repo, &Ident::User) {
+        Ok(mut c) => (c.call(json!({"op": "status"}))?["pid"].as_u64().unwrap_or(0) as u32, true),
+        Err(ClientError::Offline) => (spawn_broker(repo)?, false),
         Err(e) => return Err(e.into()),
+    };
+    if a.has("json") {
+        println!("{}", json!({"ok": true, "pid": pid, "already_running": already, "root": repo.root.display().to_string()}));
+        return Ok(());
     }
-    if background {
+    if already {
+        println!("AgentMesh è già attivo (pid {pid})");
+    } else {
+        println!("AgentMesh avviato in background (pid {pid}) per {}", repo.root.display());
+    }
+    if a.has("background") {
         println!("apri la chat con `AgentMesh.exe chat`, arresta con `AgentMesh.exe stop`");
         return Ok(());
     }
@@ -81,7 +85,11 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let mut c = match Client::connect(repo, &Ident::User) {
         Ok(c) => c,
         Err(ClientError::Offline) => {
-            println!("AgentMesh non è in esecuzione");
+            if a.has("json") {
+                println!("{}", json!({"ok": true, "was_running": false}));
+            } else {
+                println!("AgentMesh non è in esecuzione");
+            }
             return Ok(());
         }
         Err(e) => return Err(e.into()),
@@ -102,8 +110,12 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
             println!("attendo che finiscano: {} (Ctrl+C annulla il drain)", waiting.join(", "));
         }
     }
-    c.call(json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout_s": timeout_s}))?;
-    println!("AgentMesh arrestato");
+    let v = c.call(json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout_s": timeout_s}))?;
+    if a.has("json") {
+        println!("{v}");
+    } else {
+        println!("AgentMesh arrestato");
+    }
     Ok(())
 }
 
