@@ -1,0 +1,22 @@
+# System / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Logs
+*.log
+
+# Env / secrets
+.env
+.env.*
+*.local
+
+# Dependencies / build (uncomment/adapt to your stack)
+node_modules/
+dist/
+build/
+.venv/
+__pycache__/
+*.pyc
