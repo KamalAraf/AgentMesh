@@ -423,6 +423,15 @@ Conseguenze per il piano:
 - review con reviewer ≠ assegnatario, `merge preview` cumulativo (merge-tree + commit-tree), task `resolve` sui conflitti, `merge apply` con conferma
 - **Done:** due task approvati vengono uniti sul branch base, con il conflitto risolto tramite un task.
 
+#### Note di implementazione fase 4 (completata il 2026-12-09)
+
+- **Review:** `review <task> approve|changes <nota>` (CLI, `/review` in chat, tool MCP `mesh_review`). Nota obbligatoria; reviewer diverso dall'assegnatario: quello indicato nel task, altrimenti il primo che fa review. Anche l'utente può fare review. `changes` riporta il task a `running` e manda la nota all'assegnatario.
+- **Preview cumulativo** come da piano (`merge-tree --write-tree` + `commit-tree`, solo oggetti git), in `src/merge.rs`. Il primo passo cancella sempre `refs/agentmesh/preview` e i suoi metadati (`state.json`). Se un task aspetta un resolve non ancora approvato, la simulazione si ferma lì senza crearne un altro.
+- **Da dove nascono i conflitti.** Il controllo di sovrapposizione dei `paths` impedisce a due task attivi di toccare gli stessi file, quindi in pratica un conflitto nasce rispetto alla **base** (l'utente cambia un file mentre un agente lavora sullo stesso). Il caso è provato end-to-end: il preview crea `mesh/resolve-task-N` e il task resolve, l'agente esegue `git merge mesh/task-N` nel suo worktree, risolve, committa e passa in review; l'apply integra il resolve e porta a `merged` anche task-N. Il claim di un resolve è escluso dal controllo di sovrapposizione con il task che risolve.
+- **Apply:** solo l'utente, con conferma (`[s/N]` da terminale, `--yes` da script e chat). Verifica branch base, working tree pulito, base e branch invariati, preview ancora quello registrato e task ancora approvati; poi `merge --ff-only`. Rimuove i worktree puliti, i branch restano. Mai push.
+- **Rimandato:** `merge preview --test` (facoltativo nel piano) alla fase 6.
+- **Test:** 5 di integrazione (lista F4) più l'ordinamento topologico.
+
 ### Fase 5: Worker headless
 
 - avvio di un worker da config con template di prompt, timeout, log, output nel thread del task

@@ -5,6 +5,7 @@
 //! I messaggi live arrivano con long-poll (`inbox` con `wait_s`) su una Condvar: zero CPU.
 
 mod admin;
+mod merge;
 mod messages;
 mod tasks;
 
@@ -49,6 +50,9 @@ struct Persisted {
     base: Option<String>,
     #[serde(default)]
     cursors: BTreeMap<String, u64>,
+    /// Ultimo `merge preview` riuscito, ancora applicabile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview: Option<crate::merge::Preview>,
 }
 
 struct State {
@@ -329,6 +333,8 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(_), "status") => Ok(admin::status(&shared)),
             (Some(Who::User), "add") => admin::add(&shared, &req),
             (Some(w), "task") => tasks::handle(&shared, w, &req),
+            (Some(w), "review") => merge::review(&shared, w, &req),
+            (Some(Who::User), "merge") => merge::handle(&shared, &req),
             (Some(Who::User), "stop") => match admin::stop(&shared, &req, &pipe) {
                 Ok(mut v) => {
                     v["ok"] = Value::Bool(true);
@@ -338,7 +344,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
                 }
                 Err(e) => Err(e),
             },
-            (Some(Who::Agent(_)), "add" | "stop") => {
+            (Some(Who::Agent(_)), "add" | "stop" | "merge") => {
                 Err(err("forbidden", format!("'{op}' è riservato all'utente")))
             }
             (Some(_), _) => Err(err("unknown_op", format!("operazione sconosciuta: '{op}'"))),

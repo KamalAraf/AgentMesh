@@ -28,7 +28,7 @@ pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
 }
 
 /// Registra una transizione: l'evento porta la fotografia completa del task.
-fn record(st: &mut State, shared: &Shared, actor: &str, action: &str, task: &Task, to: Vec<String>, text: String) -> Result<(), ApiError> {
+pub(super) fn record(st: &mut State, shared: &Shared, actor: &str, action: &str, task: &Task, to: Vec<String>, text: String) -> Result<(), ApiError> {
     let body = json!({"action": action, "task": task, "text": text});
     st.append(shared, "task", actor, |e| {
         e.room = Some(task.id.clone());
@@ -40,7 +40,7 @@ fn record(st: &mut State, shared: &Shared, actor: &str, action: &str, task: &Tas
     Ok(())
 }
 
-fn get(st: &State, req: &Value) -> Result<Task, ApiError> {
+pub(super) fn get(st: &State, req: &Value) -> Result<Task, ApiError> {
     let raw = req["task"].as_str().unwrap_or("");
     let n = task::parse_task_id(raw).ok_or_else(|| err("bad_request", format!("id del task non valido: '{raw}'")))?;
     st.tasks.get(&n).cloned().ok_or_else(|| err("unknown_task", format!("{} inesistente", task::task_id(n))))
@@ -127,6 +127,7 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
         reviewer,
         branch: None,
         fork_point: None,
+        resolves: None,
         reason: None,
     };
     let text = format!("{} creato: {} (file: {})", t.id, t.title, t.paths.join(", "));
@@ -194,7 +195,9 @@ fn claim(shared: &Shared, who: &Who, req: &Value) -> Res {
         let overlapping: Vec<String> = st
             .tasks
             .values()
-            .filter(|x| x.id != t.id && !x.is_terminal() && x.state != OPEN && task::paths_overlap(&x.paths, &t.paths))
+            // Un resolve ha per costruzione gli stessi file del task che risolve.
+            .filter(|x| x.id != t.id && t.resolves.as_ref() != Some(&x.id))
+            .filter(|x| !x.is_terminal() && x.state != OPEN && task::paths_overlap(&x.paths, &t.paths))
             .map(|x| format!("{} ({})", x.id, x.state))
             .collect();
         if !overlapping.is_empty() {

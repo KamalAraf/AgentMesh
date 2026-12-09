@@ -1,6 +1,7 @@
 //! Interfaccia a riga di comando: argomenti, dispatch e codici di uscita.
 
 mod broker;
+mod merge;
 mod messages;
 mod setup;
 mod tasks;
@@ -38,6 +39,10 @@ Uso: AgentMesh.exe <comando> [opzioni]
   task release <task> [--agent ID | --force [--yes]]
                                        libera la lease (l'utente con --force)
   task cancel <task>                   annulla il task (solo l'utente)
+  review <task> approve|changes <nota> [--agent ID]
+                                       verdetto di review (reviewer diverso dall'assegnatario)
+  merge preview                        simula l'integrazione cumulativa dei task approvati
+  merge apply [--yes]                  applica il preview sul branch base (mai push)
   version                              versione
 
 Il broker è uno per repository git e non si avvia mai da solo.";
@@ -144,9 +149,17 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// `/task ...` dalla chat.
-pub(crate) fn task_from_chat(line: &str, c: &mut Client) -> Result<(), String> {
-    tasks::from_chat(line, c)
+/// Comandi `/task`, `/review` e `/merge` dalla chat: stessa sintassi della CLI, sempre come utente.
+pub(crate) fn chat_command(name: &str, line: &str, c: &mut Client) -> Result<(), String> {
+    let a = Args::parse(&split_words(line)?)?;
+    if a.get("agent").is_some() {
+        return Err("in chat agisci come utente: --agent si usa solo da terminale".into());
+    }
+    match name {
+        "task" => tasks::from_chat(&a, c),
+        _ => merge::from_chat(name, &a, c),
+    }
+    .map_err(|f| f.message())
 }
 
 /// Punto d'ingresso della CLI: interpreta gli argomenti ed esegue il comando.
@@ -202,6 +215,8 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "agents" => messages::agents(&find_repo()?, a.has("json")),
         "add" => messages::add(&find_repo()?, a),
         "task" => tasks::run(&find_repo()?, a),
+        "review" => merge::review(&find_repo()?, a),
+        "merge" => merge::merge(&find_repo()?, a),
         "mcp" => {
             let agent = a.get("agent").ok_or_else(|| Fail::Usage("mcp: manca --agent <id>".into()))?;
             let cwd = match a.get("repo") {

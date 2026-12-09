@@ -6,6 +6,7 @@ mod cli;
 mod client;
 mod log;
 mod mcp;
+mod merge;
 mod model;
 mod task;
 mod repo;

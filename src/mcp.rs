@@ -91,6 +91,19 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "mesh_review",
+            "description": "Review di un task in waiting_review fatto da un altro agente: leggi il diff del suo branch (git diff <fork_point> mesh/task-N), esegui i test e dai il verdetto. approve lo rende pronto per il merge; changes lo rimanda all'assegnatario con la tua nota. Non puoi fare review di un tuo task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Id del task, per esempio task-3."},
+                    "verdict": {"type": "string", "enum": ["approve", "changes"]},
+                    "note": {"type": "string", "description": "Cosa hai controllato, quali test hai eseguito e, per changes, cosa va cambiato."}
+                },
+                "required": ["task", "verdict", "note"]
+            }
+        },
+        {
             "name": "mesh_agents",
             "description": "Elenca gli agenti collegati ad AgentMesh: id da usare nelle menzioni, provider e se sono online.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -278,6 +291,7 @@ impl Bridge {
                 r
             }
             "mesh_agents" => json!({"op": "agents"}),
+            "mesh_review" => json!({"op": "review", "task": args["task"], "verdict": args["verdict"], "note": args["note"]}),
             "mesh_task" => {
                 let mut r = json!({"op": "task"});
                 for k in ["action", "task", "title", "paths", "depends_on", "done_when", "reviewer", "reason"] {
@@ -293,7 +307,7 @@ impl Bridge {
             Ok(v) => tool_result(
                 match name {
                     "mesh_inbox" => format_messages(&v, &self.agent),
-                    "mesh_task" => format_task(&v, args["action"].as_str().unwrap_or("")),
+                    "mesh_task" | "mesh_review" => format_task(&v, args["action"].as_str().unwrap_or("")),
                     "mesh_say" => {
                         let to: Vec<&str> = v["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                         let mut s = format!("pubblicato {}", v["id"].as_str().unwrap_or("?"));

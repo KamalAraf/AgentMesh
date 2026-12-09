@@ -10,6 +10,7 @@ pub const CLAIMED: &str = "claimed";
 pub const RUNNING: &str = "running";
 pub const BLOCKED: &str = "blocked";
 pub const WAITING_REVIEW: &str = "waiting_review";
+pub const APPROVED: &str = "approved";
 pub const MERGED: &str = "merged";
 pub const CANCELLED: &str = "cancelled";
 
@@ -35,6 +36,9 @@ pub struct Task {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_point: Option<String>,
+    /// Per un task `resolve`: il task di cui risolve i conflitti (lo sostituisce nel merge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolves: Option<String>,
     /// Motivo dell'ultimo blocco.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

@@ -155,6 +155,7 @@ const HELP: &str = "Scrivi e premi Invio per pubblicare in #general; @agent-id p
   /room <nome>   cambia stanza di scrittura      /reply <msg-N> <testo>   rispondi a un messaggio\n\
   /agents        elenco agenti                   /status                  stato del broker\n\
   /task ...      come `AgentMesh.exe task ...`, per esempio /task new \"titolo\" --paths src/net\n\
+  /review ...    /merge preview    /merge apply --yes\n\
   /quit          esci (il broker resta attivo)";
 
 pub fn run(repo: &Repo) -> Result<(), String> {
@@ -212,8 +213,8 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                     Ok(())
                 }
                 "agents" => print_agents(&mut send),
-                "task" => {
-                    if let Err(m) = crate::cli::task_from_chat(rest, &mut send) {
+                "task" | "review" | "merge" => {
+                    if let Err(m) = crate::cli::chat_command(name, rest, &mut send) {
                         println!("{}", style.warn(&m));
                     }
                     Ok(())

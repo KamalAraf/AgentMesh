@@ -246,7 +246,7 @@ fn mcp_bridge_reads_and_replies() {
     assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
     let tools: Vec<&str> = resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_agents"]);
+    assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_review", "mesh_agents"]);
     let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");
     assert_eq!(resp[3]["result"]["isError"], false);

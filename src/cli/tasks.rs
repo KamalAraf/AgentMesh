@@ -18,15 +18,10 @@ pub(super) fn run(repo: &Repo, a: &Args) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `/task ...` dalla chat: stessa sintassi della CLI, sulla connessione dell'utente.
-pub(super) fn from_chat(line: &str, c: &mut Client) -> Result<(), String> {
-    let a = Args::parse(&super::split_words(line)?)?;
-    if a.get("agent").is_some() {
-        return Err("in chat agisci come utente: --agent si usa solo da terminale".into());
-    }
-    let (action, req) = request(&a).map_err(|f| f.message())?;
-    let v = c.call(req).map_err(|e| e.to_string())?;
-    print_result(&action, &v);
+/// `/task ...` dalla chat, sulla connessione dell'utente.
+pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
+    let (action, req) = request(a)?;
+    print_result(&action, &c.call(req)?);
     Ok(())
 }
 
