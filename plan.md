@@ -25,6 +25,7 @@ Non-obiettivi MVP: Linux/macOS, agenti remoti, voto/consenso multi-agente, DAG a
 4. **Nessun push magico nel modello.** Un LLM legge solo quando ha un turno: via tool MCP, via nuovo processo headless o via hook del client. Il broker accoda, non interrompe.
 5. **Pochi comandi, una sola sintassi.** `AgentMesh.exe <verbo> [argomenti]`, menzioni `@agent-id` nel testo.
 6. **Default sicuri.** Niente autostart, niente interrupt, niente merge sul branch base senza conferma umana.
+7. **Tutto a nome dell'utente.** Ogni azione visibile fuori da AgentMesh (commit, merge, tag e, quando verranno aggiunti, push, pull request e commenti su GitHub) usa **solo** l'identità git e le credenziali dell'utente. Niente account bot, niente co-autori AI, niente identità per agente. Dentro AgentMesh ogni messaggio conserva il proprio `agent_id` (`claude-1`, `copilot-1`), perché serve a instradare le menzioni e a sapere chi ha detto cosa. Nella storia git l'agente compare solo come trailer `AgentMesh-Agent: <agent-id>`, mai come autore.
 
 ## Esperienza utente
 
@@ -392,6 +393,7 @@ Il pacchetto di rilascio è un solo `AgentMesh.exe`. Le CLI dei provider le inst
 | Merge | preview con merge-tree, apply solo con conferma umana, mai push |
 | UI | chat line-mode ANSI + comandi one-shot + `--json` |
 | Default | niente autostart, niente interrupt, max 3 agenti, 1 task attivo per agente |
+| Identità | commit, merge e ogni azione git/GitHub a nome dell'utente; l'agente solo nel trailer `AgentMesh-Agent` |
 
 ## Risultato atteso
 
