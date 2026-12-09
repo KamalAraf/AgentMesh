@@ -1,14 +1,14 @@
 //! Tutto il codice Windows/unsafe in un posto: named pipe con ACL, SID utente,
-//! numeri casuali crittografici, ora locale.
+//! numeri casuali crittografici, ora locale, Job Object dei worker.
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    LocalFree, SYSTEMTIME,
+    LocalFree, SYSTEMTIME, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -24,7 +24,17 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
+};
 use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -301,4 +311,98 @@ mod tests {
         assert_eq!(local_hms("garbage"), "garbage");
         assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
     }
+}
+
+/// Job Object con un worker e tutti i suoi discendenti. Chiuderlo (anche per un crash del
+/// broker) li termina tutti: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+pub struct Job(OwnedHandle);
+
+impl Job {
+    pub fn new() -> io::Result<Job> {
+        // SAFETY: handle appena creato e posseduto da OwnedHandle; struttura inizializzata a zero.
+        unsafe {
+            let h = CreateJobObjectW(null(), null());
+            if h.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Job(OwnedHandle::from_raw_handle(h));
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+
+    pub fn assign(&self, process: &impl AsRawHandle) -> io::Result<()> {
+        // SAFETY: entrambi gli handle sono validi per la durata della chiamata.
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Termina tutti i processi del job.
+    pub fn terminate(&self) {
+        // SAFETY: handle valido; un job già vuoto non è un errore.
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+    }
+
+    /// Processi ancora vivi nel job (0 se l'informazione non è disponibile).
+    pub fn active_processes(&self) -> u32 {
+        // SAFETY: buffer della dimensione dichiarata.
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let size = std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32;
+            let ok = QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size,
+                null_mut(),
+            );
+            if ok == 0 { 0 } else { info.ActiveProcesses }
+        }
+    }
+}
+
+/// Riprende i thread di un processo avviato con `CREATE_SUSPENDED` (la std non espone l'handle
+/// del thread principale, quindi lo si trova con Toolhelp).
+pub fn resume_process(pid: u32) -> io::Result<()> {
+    // SAFETY: snapshot e thread aperti qui e chiusi prima di uscire; THREADENTRY32 con dwSize.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snap = OwnedHandle::from_raw_handle(snap);
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut resumed = 0;
+        let mut more = Thread32First(snap.as_raw_handle(), &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                let t = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if !t.is_null() {
+                    ResumeThread(t);
+                    CloseHandle(t);
+                    resumed += 1;
+                }
+            }
+            more = Thread32Next(snap.as_raw_handle(), &mut entry) != 0;
+        }
+        if resumed == 0 {
+            return Err(io::Error::other(format!("nessun thread da riprendere per il processo {pid}")));
+        }
+    }
+    Ok(())
+}
+
+/// Attende la fine di un processo fino a `timeout`; true se è terminato.
+pub fn wait_process(process: &impl AsRawHandle, timeout: Duration) -> bool {
+    let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: handle di processo valido per la durata della chiamata.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
 }

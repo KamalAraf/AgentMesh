@@ -115,7 +115,8 @@ fn with_to_me(e: &Envelope, me: &str) -> Value {
     v
 }
 
-pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: &File) -> Res {
+/// `pipe` serve solo al keepalive durante un'attesa: chi legge senza attendere passa None.
+pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>) -> Res {
     let limit = req["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
     let me = who.name().to_string();
 
@@ -193,8 +194,9 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: &File) -> Res
             if t.timed_out() && st.log.last_seq() <= scanned && Instant::now() < deadline {
                 drop(st);
                 // Keepalive: se il client è sparito la scrittura fallisce e si chiude.
-                let mut w = pipe;
-                w.write_all(b"\n").map_err(|e| err("io_error", e.to_string()))?;
+                if let Some(mut w) = pipe {
+                    w.write_all(b"\n").map_err(|e| err("io_error", e.to_string()))?;
+                }
                 st = State::lock(shared);
             }
         }

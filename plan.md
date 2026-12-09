@@ -415,7 +415,7 @@ Conseguenze per il piano:
 - **Identità applicata dal codice.** `task done` rifiuta commit con autore o committer diversi da `user.email` del repository e commit con trailer `Co-authored-by`; avvisa se manca `AgentMesh-Agent`.
 - **Stop.** Senza opzioni rifiuta con task running; `--force` li porta a `blocked` con lease intatta; `--drain` blocca claim e retry, avvisa gli assegnatari e attende sulla Condvar, annullandosi da solo a timeout o se il client sparisce.
 - **Interfacce.** CLI `task ...`, `/task ...` in chat con la stessa sintassi, tool MCP `mesh_task` (tutte le azioni tranne `cancel`, riservata all'utente).
-- **Rimandati alla fase 5:** terminazione del Job Object nei `release --force` e nei `retry` con worker gestiti.
+- **Fatto in fase 5:** terminazione del Job Object nei `release --force` e nei `retry` con worker gestiti.
 - **Test:** 12 di integrazione sui task (lista F3), più gli unit test su path, id e durate.
 
 ### Fase 4: Review + merge
@@ -436,6 +436,15 @@ Conseguenze per il piano:
 
 - avvio di un worker da config con template di prompt, timeout, log, output nel thread del task
 - **Done:** `task claim task-9 --agent copilot-1` avvia Copilot headless e il risultato arriva in review.
+
+#### Note di implementazione fase 5 (completata il 2026-12-09)
+
+- **Config:** `.agentmesh/agentmesh.toml`, sezione `[agents.<id>]` con `worker` (argv), `timeout` (default 20m) e `auto_start`. Chiavi sconosciute rifiutate. Un agente senza sezione è un agente MCP. `allow_tools` non c'è: i flag di permesso del provider si scrivono direttamente nell'argv (una traduzione per provider è rimandata alle integrazioni per CLI). `agents` mostra la modalità e segnala in evidenza i flag "consenti tutto".
+- **Avvio:** `CREATE_SUSPENDED | CREATE_NO_WINDOW`, Job Object con `KILL_ON_JOB_CLOSE`, poi ripresa dei thread (via Toolhelp, la std non espone l'handle del thread). Segnaposto `{worktree}`, `{task}`, `{agent}` per singolo argomento. Gli shim `.cmd` di npm si risolvono in `node <script>` o nel `.exe` reale; uno script non riconosciuto è rifiutato, mai passato a `cmd.exe`.
+- **Quando parte:** a ogni passaggio a `running` di un task il cui assegnatario ha un worker: claim, retry, e review `changes` (la nota arriva nel prompt come messaggio non letto). Con `auto_start` il broker fa il claim da solo dei task open per gli agenti liberi, dopo `task new`, `release`, `done`, `cancel` e `merge`.
+- **Esito:** stdout (ultimi 64 KiB) va nel thread del task, stderr in `.agentmesh/logs/task-N-<seq>.log`. Codice 0 → stessi controlli di `task done` → `waiting_review`; altrimenti, o se i controlli falliscono, `blocked` con il motivo. Se il task nel frattempo è stato bloccato, liberato o annullato, l'esito non lo tocca.
+- **Terminazione:** `TerminateJobObject` al termine (nessun discendente sopravvive), al timeout e in `block`, `retry`, `release --force` e `cancel`; questi ultimi falliscono con `worker_alive` se il job non si svuota. `stop --force` chiude il broker e con lui i job.
+- **Test:** prompt con metacaratteri e più di 60 KiB via stdin, auto_start fino alla review, timeout e cancel che terminano il processo, worker introvabile. Prova dal vivo con `claude -p` come worker.
 
 ### Fase 6: Rifinitura e rilascio
 

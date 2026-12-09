@@ -119,13 +119,26 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
         println!("nessun agente registrato (AgentMesh.exe add <id> --provider <p>)");
     }
     for x in list {
+        let w = &x["worker"];
+        let mode = match w["mode"].as_str().unwrap_or("mcp") {
+            "worker" if w["auto_start"] == Value::Bool(true) => "worker auto",
+            m => m,
+        };
         println!(
-            "{:<14} {:<10} {:<8} cursore {}",
+            "{:<14} {:<10} {:<8} {:<12} cursore {}",
             x["id"].as_str().unwrap_or(""),
             x["provider"].as_str().unwrap_or(""),
             if x["online"] == Value::Bool(true) { "online" } else { "offline" },
+            mode,
             x["cursor"]
         );
+        let allow_all: Vec<&str> = w["allow_all"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !allow_all.is_empty() {
+            println!("  ATTENZIONE: il worker gira senza controllo dei permessi ({})", allow_all.join(" "));
+        }
+        if let Some(e) = w["error"].as_str() {
+            println!("  config del worker non valida: {e}");
+        }
     }
     Ok(())
 }

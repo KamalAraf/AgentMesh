@@ -2,19 +2,25 @@
 //! conflitti, `merge apply` fast-forward dopo la conferma dell'utente. Mai push.
 
 use super::tasks::{get, record};
-use super::{ApiError, Res, Shared, State, Who, err};
+use super::{ApiError, Res, Shared, State, Who, err, workers};
 use crate::merge::{self, Preview, Simulation, Step};
 use crate::model::{SYSTEM, USER};
 use crate::task::{self, APPROVED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-pub(super) fn handle(shared: &Shared, req: &Value) -> Res {
-    match req["action"].as_str().unwrap_or("") {
+pub(super) fn handle(shared: &Arc<Shared>, req: &Value) -> Res {
+    let res = match req["action"].as_str().unwrap_or("") {
         "preview" => preview(shared),
         "apply" => apply(shared, req),
         other => Err(err("bad_request", format!("azione sconosciuta: '{other}' (preview o apply)"))),
+    };
+    // Un preview crea task resolve, un apply sblocca dipendenze: lavoro per i worker auto_start.
+    if res.is_ok() {
+        workers::auto_claim(shared);
     }
+    res
 }
 
 fn git_err(m: String) -> ApiError {
@@ -22,7 +28,7 @@ fn git_err(m: String) -> ApiError {
 }
 
 /// Verdetto su un task in review: `approve` -> approved, `changes` -> di nuovo running.
-pub(super) fn review(shared: &Shared, who: &Who, req: &Value) -> Res {
+pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let verdict = req["verdict"].as_str().unwrap_or("");
     if !matches!(verdict, "approve" | "changes") {
         return Err(err("bad_request", "verdetto: approve oppure changes"));
@@ -53,8 +59,11 @@ pub(super) fn review(shared: &Shared, who: &Who, req: &Value) -> Res {
     let (state, verb) = if verdict == "approve" { (APPROVED, "approvato") } else { (RUNNING, "da rivedere") };
     t.state = state.into();
     let text = format!("{} {verb} da {}: {note}", t.id, who.name());
-    record(&mut st, shared, who.name(), "review", &t, vec![assignee], text)?;
-    Ok(json!({"task": t}))
+    record(&mut st, shared, who.name(), "review", &t, vec![assignee.clone()], text)?;
+    drop(st);
+    // Modifiche richieste a un agente headless: il suo worker riparte con la nota nel prompt.
+    let warnings: Vec<String> = if t.state == RUNNING { workers::start(shared, &t, &assignee).into_iter().collect() } else { vec![] };
+    Ok(json!({"task": t, "warnings": warnings}))
 }
 
 /// Il task da unire al posto di `t`: il suo resolve approvato, se c'è.

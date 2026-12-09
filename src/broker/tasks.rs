@@ -4,16 +4,18 @@
 //! sotto lock si verifica che il task non sia cambiato e si registra l'evento. La mappa dei task
 //! cambia solo tramite eventi `task`, quindi replay e uso normale non possono divergere.
 
-use super::{ApiError, Res, Shared, State, Who, err, io_err};
+use super::{ApiError, Res, Shared, State, Who, err, io_err, workers};
 use crate::model::{SYSTEM, USER};
 use crate::task::{self, BLOCKED, CANCELLED, CLAIMED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const MAX_TITLE: usize = 200;
 const MAX_PATHS: usize = 50;
 
-pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
-    match req["action"].as_str().unwrap_or("") {
+pub(super) fn handle(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
+    let action = req["action"].as_str().unwrap_or("");
+    let res = match action {
         "new" => new(shared, who, req),
         "list" => Ok(list(shared)),
         "show" => show(shared, req),
@@ -24,7 +26,25 @@ pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
         "release" => release(shared, who, req),
         "cancel" => cancel(shared, who, req),
         other => Err(err("bad_request", format!("azione sconosciuta: '{other}'"))),
+    };
+    // Un task nuovo o liberato, o un agente di nuovo libero: i worker auto_start ci provano.
+    if res.is_ok() && matches!(action, "new" | "release" | "done" | "cancel") {
+        workers::auto_claim(shared);
     }
+    res
+}
+
+/// Un worker non partito o finito male: il task passa a blocked, se è ancora suo e running.
+pub(super) fn block_by_system(shared: &Shared, id: &str, agent: &str, reason: &str) {
+    let mut st = State::lock(shared);
+    let Ok(mut t) = get(&st, &json!({"task": id})) else { return };
+    if t.state != RUNNING || t.assignee.as_deref() != Some(agent) {
+        return;
+    }
+    t.state = BLOCKED.into();
+    t.reason = Some(reason.to_string());
+    let text = format!("{} bloccato: {reason}. Riprendi con `task retry {}`", t.id, t.id);
+    let _ = record(&mut st, shared, SYSTEM, "block", &t, vec![agent.to_string()], text);
 }
 
 /// Registra una transizione: l'evento porta la fotografia completa del task.
@@ -169,7 +189,7 @@ Alla fine `task done {id}`; se ti fermi `task block {id} \"motivo\"`.",
     s
 }
 
-fn claim(shared: &Shared, who: &Who, req: &Value) -> Res {
+fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let agent = agent_of(who, "claim")?;
     // Modifiche non committate nel repository principale: lette prima del lock.
     let dirty = task::dirty_files(&shared.repo.root).map_err(git_err)?;
@@ -234,7 +254,8 @@ fn claim(shared: &Shared, who: &Who, req: &Value) -> Res {
 
 /// claimed/blocked -> running: prepara il worktree fuori dal lock e registra la transizione.
 /// Se git fallisce, un claim torna `open` (nessuna lease senza worktree); un retry resta com'è.
-fn start_running(shared: &Shared, agent: &str, before: Task, base: &str, warnings: Vec<String>) -> Res {
+/// Se l'agente ha un worker in agentmesh.toml, lo avvia dopo la transizione.
+fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mut warnings: Vec<String>) -> Res {
     let prepared = task::ensure_worktree(&shared.repo, &before, base);
     let mut st = State::lock(shared);
     unchanged(&st, &before)?;
@@ -257,6 +278,8 @@ fn start_running(shared: &Shared, agent: &str, before: Task, base: &str, warning
     let text = assignment_text(shared, &t, agent);
     // Firmato dal broker (è lui che prepara il worktree): l'agente non riceve i propri eventi.
     record(&mut st, shared, SYSTEM, "running", &t, vec![agent.to_string()], text)?;
+    drop(st);
+    warnings.extend(workers::start(shared, &t, agent));
     Ok(json!({"task": t, "worktree": wt.path.display().to_string(), "warnings": warnings}))
 }
 
@@ -299,6 +322,8 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
             return Err(err("forbidden", format!("{} è di {assignee}, non di {a}", t.id)));
         }
     }
+    // Un worker ancora vivo smette di scrivere nel worktree.
+    workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
     t.state = BLOCKED.into();
     t.reason = Some(reason.clone());
     // Se blocca l'utente, l'assegnatario deve saperlo.
@@ -307,7 +332,7 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
     Ok(json!({"task": t}))
 }
 
-fn retry(shared: &Shared, who: &Who, req: &Value) -> Res {
+fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let (before, base, assignee) = {
         let st = State::lock(shared);
         if st.draining {
@@ -322,10 +347,11 @@ fn retry(shared: &Shared, who: &Who, req: &Value) -> Res {
                 return Err(err("forbidden", format!("retry tiene lo stesso assegnatario ({assignee}): {a} deve aspettare un release")));
             }
         }
+        // Il worker precedente non deve sopravvivere a fianco del nuovo.
+        workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
         let base = st.persisted.base.clone().unwrap_or_default();
         (t, base, assignee)
     };
-    // shortcut: il controllo "Job Object con 0 processi" arriva con i worker (fase 5).
     start_running(shared, &assignee, before, &base, vec![])
 }
 
@@ -371,7 +397,7 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
                 }
                 return Err(err("needs_confirmation", m));
             }
-            // shortcut: la terminazione del Job Object di un worker gestito arriva con la fase 5.
+            workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
             vec![assignee.clone()]
         }
     };
@@ -402,6 +428,7 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
         if t.is_terminal() {
             return Err(err("bad_state", format!("{} è già {}", t.id, t.state)));
         }
+        workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
         let to: Vec<String> = t.assignee.iter().cloned().collect();
         t.state = CANCELLED.into();
         record(&mut st, shared, USER, "cancel", &t, to, format!("{} annullato dall'utente: fermati se ci stavi lavorando", t.id))?;

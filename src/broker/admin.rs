@@ -1,6 +1,6 @@
 //! Operazioni di gestione: identificazione, agenti, stato, registrazione e arresto.
 
-use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, write_atomic};
+use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, workers, write_atomic};
 use crate::task::Task;
 use std::fs::File;
 use std::io::Write;
@@ -76,6 +76,7 @@ pub(super) fn agents(shared: &Shared) -> Value {
                 "online": st.sessions.contains_key(id),
                 "cursor": st.persisted.cursors.get(id),
                 "rooms": a.subs.iter().map(|s| s.room.clone()).collect::<Vec<_>>(),
+                "worker": workers::describe(shared, id),
             })
         })
         .collect();

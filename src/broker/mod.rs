@@ -8,6 +8,7 @@ mod admin;
 mod merge;
 mod messages;
 mod tasks;
+mod workers;
 
 use crate::client::read_line_limited;
 use crate::log::EventLog;
@@ -69,6 +70,8 @@ struct State {
     stopping: bool,
     /// `stop --drain` in corso: niente nuovi claim né retry.
     draining: bool,
+    /// Worker headless vivi, per task.
+    workers: HashMap<String, workers::Worker>,
 }
 
 struct Shared {
@@ -254,6 +257,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         since_snapshot: 0,
         stopping: false,
         draining: false,
+        workers: HashMap::new(),
     };
     for e in &replay {
         st.note_event(e);
@@ -328,7 +332,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (None, "hello") => admin::hello(&shared, &req, conn, &mut who, &mut session_agent),
             (None, _) => Err(err("hello_required", "la prima richiesta deve essere hello")),
             (Some(w), "say") => messages::say(&shared, w, &req),
-            (Some(w), "inbox") => messages::inbox(&shared, w, &req, &pipe),
+            (Some(w), "inbox") => messages::inbox(&shared, w, &req, Some(&pipe)),
             (Some(_), "agents") => Ok(admin::agents(&shared)),
             (Some(_), "status") => Ok(admin::status(&shared)),
             (Some(Who::User), "add") => admin::add(&shared, &req),
