@@ -3,6 +3,7 @@
 use super::{Args, Fail, user};
 use crate::chat;
 use crate::client::{Client, ClientError, Ident};
+use crate::model;
 use crate::repo::{self, Repo};
 use crate::win;
 use serde_json::json;
@@ -31,7 +32,9 @@ pub(super) fn start(repo: &Repo, background: bool) -> Result<(), Fail> {
 
 fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // Console invisibile (non DETACHED_PROCESS): i figli console del broker, come git, la ereditano
+    // invece di aprire ciascuno una finestra visibile.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::fs::create_dir_all(&repo.dir).map_err(|e| Fail::Other(e.to_string()))?;
     let log_path = repo.dir.join("broker.log");
@@ -44,7 +47,7 @@ fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| Fail::Other(format!("avvio del broker fallito: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -83,8 +86,23 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
         }
         Err(e) => return Err(e.into()),
     };
-    let req = json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout": a.get("timeout")});
-    c.call(req)?;
+    let timeout_s = match a.get("timeout") {
+        Some(t) => Some(model::parse_duration_s(t).ok_or_else(|| Fail::Usage(format!("--timeout non valido: '{t}' (per esempio 90s, 10m, 1h)")))?),
+        None => None,
+    };
+    if a.has("drain") {
+        let running = c.call(json!({"op": "status"}))?["tasks_running"].clone();
+        let waiting: Vec<String> = running
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| format!("{} ({})", t["id"].as_str().unwrap_or("?"), t["assignee"].as_str().unwrap_or("?")))
+            .collect();
+        if !waiting.is_empty() {
+            println!("attendo che finiscano: {} (Ctrl+C annulla il drain)", waiting.join(", "));
+        }
+    }
+    c.call(json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout_s": timeout_s}))?;
     println!("AgentMesh arrestato");
     Ok(())
 }

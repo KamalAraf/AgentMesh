@@ -194,10 +194,10 @@ pub struct Subscription {
     pub joined_seq: u64,
 }
 
-/// Lo stream di un agente: chat e messaggi di sistema delle sue stanze (dopo l'iscrizione)
-/// più tutto ciò che è indirizzato a lui, mai i suoi stessi messaggi.
+/// Lo stream di un agente: la chat delle sue stanze (dopo l'iscrizione) più i messaggi, gli
+/// avvisi di sistema e gli eventi dei task indirizzati a lui, mai i suoi stessi messaggi.
 pub fn in_agent_stream(env: &Envelope, agent: &str, subs: &[Subscription]) -> bool {
-    if env.from == agent || !matches!(env.kind.as_str(), "chat" | "system") {
+    if env.from == agent || !matches!(env.kind.as_str(), "chat" | "system" | "task") {
         return false;
     }
     // Messaggio fermato dal limite di hop: resta nel log per l'utente, mai agli agenti.
@@ -207,15 +207,27 @@ pub fn in_agent_stream(env: &Envelope, agent: &str, subs: &[Subscription]) -> bo
     if env.to.iter().any(|t| t == agent) {
         return true;
     }
-    // Gli eventi di sistema pubblici (avvio/arresto del broker) sono rumore per un modello:
-    // a un agente arrivano solo quelli indirizzati a lui.
-    if env.kind == "system" {
+    // Eventi di sistema e dei task pubblici (avvio del broker, task altrui) sono rumore per un
+    // modello: a un agente arrivano solo quelli indirizzati a lui.
+    if env.kind != "chat" {
         return false;
     }
     match &env.room {
         Some(room) => subs.iter().any(|s| &s.room == room && env.seq > s.joined_seq),
         None => false,
     }
+}
+
+/// Durata come `90`, `90s`, `10m`, `1h` (secondi se senza unità).
+pub fn parse_duration_s(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let (num, mult) = match s.char_indices().last()? {
+        (i, 's') => (&s[..i], 1),
+        (i, 'm') => (&s[..i], 60),
+        (i, 'h') => (&s[..i], 3600),
+        _ => (s, 1),
+    };
+    num.parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(mult))
 }
 
 /// Fnv-1a a 64 bit: stabile tra versioni di Rust (a differenza di DefaultHasher).
@@ -401,6 +413,9 @@ mod tests {
         // sistema pubblico escluso, sistema indirizzato incluso
         assert!(!in_agent_stream(&env(17, "system", Some(GENERAL), "system", &[]), "claude-1", &subs));
         assert!(in_agent_stream(&env(18, "system", Some(GENERAL), "system", &["claude-1"]), "claude-1", &subs));
+        // eventi dei task: solo se indirizzati
+        assert!(!in_agent_stream(&env(19, "task", Some("task-1"), "user", &[]), "claude-1", &subs));
+        assert!(in_agent_stream(&env(20, "task", Some("task-1"), "user", &["claude-1"]), "claude-1", &subs));
         // receipt e altri kind: esclusi
         assert!(!in_agent_stream(&env(15, "receipt", None, "copilot-1", &["claude-1"]), "claude-1", &subs));
     }
@@ -420,6 +435,17 @@ mod tests {
         assert!(!s.contains("\"to\"") && !s.contains("\"hop\"") && !s.contains("reply_to"));
         let back: Envelope = serde_json::from_str(&s).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration_s("90"), Some(90));
+        assert_eq!(parse_duration_s("90s"), Some(90));
+        assert_eq!(parse_duration_s("10m"), Some(600));
+        assert_eq!(parse_duration_s("2h"), Some(7200));
+        assert_eq!(parse_duration_s("0m"), None);
+        assert_eq!(parse_duration_s("m"), None);
+        assert_eq!(parse_duration_s("10x"), None);
     }
 
     #[test]

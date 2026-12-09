@@ -79,6 +79,10 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
             };
             format!("{} {} {agent} {what}", style.dim(&time), style.accent("*"))
         }
+        "task" => {
+            let mark = if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
+            format!("{} {}{} {}{}", style.dim(&time), mark, style.accent(style.sym("▸", ">")), style.dim(&room), style.accent(text))
+        }
         "receipt" => {
             let msg = e["body"]["msg"].as_str().unwrap_or("?");
             let state = e["body"]["state"].as_str().unwrap_or("?");
@@ -87,6 +91,47 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
         _ => return None,
     };
     Some(line)
+}
+
+/// Una riga per task: id, stato, assegnatario, titolo e file.
+pub fn task_line(t: &Value) -> String {
+    format!(
+        "{:<9} {:<15} {:<12} {}  [{}]",
+        t["id"].as_str().unwrap_or("?"),
+        t["state"].as_str().unwrap_or("?"),
+        t["assignee"].as_str().unwrap_or("-"),
+        t["title"].as_str().unwrap_or(""),
+        join(&t["paths"])
+    )
+}
+
+/// Scheda completa di un task.
+pub fn task_card(t: &Value) -> String {
+    let mut out = format!("{} · {}", t["id"].as_str().unwrap_or("?"), t["title"].as_str().unwrap_or(""));
+    let fields = [
+        ("stato", "state"),
+        ("assegnato", "assignee"),
+        ("reviewer", "reviewer"),
+        ("motivo", "reason"),
+        ("fatto se", "done_when"),
+        ("branch", "branch"),
+        ("fork point", "fork_point"),
+        ("creato da", "created_by"),
+    ];
+    for (label, key) in fields {
+        if let Some(v) = t[key].as_str().filter(|v| !v.is_empty()) {
+            out += &format!("\n  {label:<11}{v}");
+        }
+    }
+    out += &format!("\n  {:<11}{}", "file", join(&t["paths"]));
+    if t["depends_on"].as_array().is_some_and(|a| !a.is_empty()) {
+        out += &format!("\n  {:<11}{}", "dipende da", join(&t["depends_on"]));
+    }
+    out
+}
+
+fn join(v: &Value) -> String {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
 }
 
 fn print_agents(c: &mut Client) -> Result<(), ClientError> {
@@ -109,6 +154,7 @@ fn print_agents(c: &mut Client) -> Result<(), ClientError> {
 const HELP: &str = "Scrivi e premi Invio per pubblicare in #general; @agent-id per menzionare.\n\
   /room <nome>   cambia stanza di scrittura      /reply <msg-N> <testo>   rispondi a un messaggio\n\
   /agents        elenco agenti                   /status                  stato del broker\n\
+  /task ...      come `AgentMesh.exe task ...`, per esempio /task new \"titolo\" --paths src/net\n\
   /quit          esci (il broker resta attivo)";
 
 pub fn run(repo: &Repo) -> Result<(), String> {
@@ -166,6 +212,12 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                     Ok(())
                 }
                 "agents" => print_agents(&mut send),
+                "task" => {
+                    if let Err(m) = crate::cli::task_from_chat(rest, &mut send) {
+                        println!("{}", style.warn(&m));
+                    }
+                    Ok(())
+                }
                 "status" => send.call(json!({"op": "status"})).map(|v| println!("{}", status_line(&v))),
                 "room" if !rest.trim().is_empty() => {
                     room = rest.trim().trim_start_matches('#').to_string();
@@ -202,7 +254,7 @@ pub fn run(repo: &Repo) -> Result<(), String> {
 pub fn status_line(v: &Value) -> String {
     let online: Vec<&str> = v["online"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     format!(
-        "broker pid {} · sessione {} · base {} · {} eventi · {} agenti ({} online: {}) · attivo da {}s",
+        "broker pid {} · sessione {} · base {} · {} eventi · {} agenti ({} online: {}) · {} task ({} running) · attivo da {}s",
         v["pid"],
         v["session_id"].as_str().unwrap_or("?"),
         v["base"].as_str().unwrap_or("?"),
@@ -210,6 +262,8 @@ pub fn status_line(v: &Value) -> String {
         v["agents"],
         online.len(),
         if online.is_empty() { "-".to_string() } else { online.join(", ") },
+        v["tasks"].as_u64().unwrap_or(0),
+        v["tasks_running"].as_array().map_or(0, Vec::len),
         v["uptime_s"]
     )
 }

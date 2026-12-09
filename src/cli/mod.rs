@@ -3,6 +3,7 @@
 mod broker;
 mod messages;
 mod setup;
+mod tasks;
 
 use crate::client::{Client, ClientError, Ident};
 use crate::repo::Repo;
@@ -29,14 +30,25 @@ Uso: AgentMesh.exe <comando> [opzioni]
   instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
   inbox <agent-id> --hook              per l'hook Stop di Claude Code: blocca la chiusura
                                        del turno solo se ci sono menzioni nuove
+
+  task new <titolo> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID]
+  task list | show <task>
+  task claim|done|retry <task> --agent ID     prende, consegna o riprende un task
+  task block <task> <motivo> [--agent ID]     ferma il lavoro (poi retry o release)
+  task release <task> [--agent ID | --force [--yes]]
+                                       libera la lease (l'utente con --force)
+  task cancel <task>                   annulla il task (solo l'utente)
   version                              versione
 
 Il broker è uno per repository git e non si avvia mai da solo.";
 
 /// Opzioni che prendono un valore.
-const VALUE_FLAGS: &[&str] = &["room", "reply", "agent", "ref", "limit", "before", "wait", "provider", "timeout", "repo"];
+const VALUE_FLAGS: &[&str] = &[
+    "room", "reply", "agent", "ref", "limit", "before", "wait", "provider", "timeout", "repo", "paths", "depends",
+    "done-when", "reviewer",
+];
 
-pub(crate) struct Args {
+struct Args {
     pos: Vec<String>,
     flags: HashMap<String, String>,
 }
@@ -71,7 +83,7 @@ impl Args {
     }
 }
 
-pub(crate) enum Fail {
+enum Fail {
     Usage(String),
     Offline,
     Other(String),
@@ -92,6 +104,50 @@ impl From<String> for Fail {
     }
 }
 
+impl Fail {
+    fn message(&self) -> String {
+        match self {
+            Fail::Usage(m) | Fail::Other(m) => m.clone(),
+            Fail::Offline => ClientError::Offline.to_string(),
+        }
+    }
+}
+
+/// Divide una riga in parole come una shell minima: spazi come separatori, virgolette doppie
+/// per tenere insieme le parole (`"due parole"`).
+fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let (mut words, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if quoted {
+        return Err("virgolette non chiuse".into());
+    }
+    if any {
+        words.push(cur);
+    }
+    Ok(words)
+}
+
+/// `/task ...` dalla chat.
+pub(crate) fn task_from_chat(line: &str, c: &mut Client) -> Result<(), String> {
+    tasks::from_chat(line, c)
+}
 
 /// Punto d'ingresso della CLI: interpreta gli argomenti ed esegue il comando.
 pub fn run() -> ExitCode {
@@ -145,6 +201,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "inbox" => messages::inbox(&find_repo()?, a),
         "agents" => messages::agents(&find_repo()?, a.has("json")),
         "add" => messages::add(&find_repo()?, a),
+        "task" => tasks::run(&find_repo()?, a),
         "mcp" => {
             let agent = a.get("agent").ok_or_else(|| Fail::Usage("mcp: manca --agent <id>".into()))?;
             let cwd = match a.get("repo") {
@@ -162,17 +219,30 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
     }
 }
 
-pub(super) fn user(repo: &Repo) -> Result<Client, Fail> {
+fn user(repo: &Repo) -> Result<Client, Fail> {
     Ok(Client::connect(repo, &Ident::User)?)
 }
 
 /// Client con l'identità dell'agente indicato (token da .agentmesh/tokens.json) oppure dell'utente.
-pub(super) fn as_who(repo: &Repo, agent: Option<&str>) -> Result<Client, Fail> {
+fn as_who(repo: &Repo, agent: Option<&str>) -> Result<Client, Fail> {
     match agent {
         None => user(repo),
         Some(id) => {
             let token = crate::client::load_token(repo, id)?;
             Ok(Client::connect(repo, &Ident::Agent { id: id.to_string(), token, session: false })?)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_with_quotes() {
+        assert_eq!(split_words(r#"new "due parole" --paths src"#).unwrap(), ["new", "due parole", "--paths", "src"]);
+        assert_eq!(split_words("  a   b ").unwrap(), ["a", "b"]);
+        assert_eq!(split_words(r#"x """#).unwrap(), ["x", ""]);
+        assert!(split_words(r#"a "b"#).is_err());
     }
 }

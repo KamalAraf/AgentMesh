@@ -1,7 +1,14 @@
 //! Operazioni di gestione: identificazione, agenti, stato, registrazione e arresto.
 
-use super::{Res, Session, Shared, State, Who, err, io_err, write_atomic};
-use crate::model::{self, GENERAL, PROTOCOL_VERSION, SYSTEM};
+use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, write_atomic};
+use crate::task::Task;
+use std::fs::File;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+/// Attesa massima di `stop --drain` se non indicata.
+const DEFAULT_DRAIN_S: u64 = 600;
+use crate::model::{self, GENERAL, PROTOCOL_VERSION, SYSTEM, USER};
 use crate::win;
 use serde_json::{Value, json};
 
@@ -86,7 +93,8 @@ pub(super) fn status(shared: &Shared) -> Value {
         "uptime_s": shared.started.elapsed().as_secs(),
         "agents": st.agents.len(),
         "online": st.sessions.keys().cloned().collect::<Vec<_>>(),
-        "tasks_running": 0,
+        "tasks_running": tasks::running(&st).iter().map(|t| json!({"id": t.id, "assignee": t.assignee})).collect::<Vec<_>>(),
+        "tasks": st.tasks.len(),
     })
 }
 
@@ -118,9 +126,38 @@ pub(super) fn add(shared: &Shared, req: &Value) -> Res {
     Ok(json!({"agent": id, "provider": provider, "seq": env.seq}))
 }
 
-pub(super) fn stop(shared: &Shared, req: &Value) -> Res {
-    // Fase 1: non esistono ancora task, quindi stop, --drain e --force si comportano allo stesso modo.
-    let _ = (req["drain"].as_bool(), req["force"].as_bool());
+/// Arresto. Con task running: senza opzioni rifiuta, `force` li blocca (worktree e lease
+/// intatti), `drain` aspetta che escano da running; se scade il timeout o il client sparisce
+/// (Ctrl+C) il drain si annulla e il broker resta operativo.
+pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
+    let (drain, force) = (req["drain"] == Value::Bool(true), req["force"] == Value::Bool(true));
+    if drain && force {
+        return Err(err("bad_request", "usa --drain oppure --force, non entrambi"));
+    }
+    {
+        let mut st = State::lock(shared);
+        let running = tasks::running(&st);
+        if !running.is_empty() {
+            if force {
+                tasks::block_all_running(&mut st, shared, "stop forzato")?;
+            } else if drain {
+                st.draining = true;
+                tasks::announce_drain(&mut st, shared)?;
+            } else {
+                return Err(err(
+                    "tasks_running",
+                    format!(
+                        "task in corso: {}. Usa stop --drain (attende che finiscano) o stop --force (li blocca)",
+                        describe(&running)
+                    ),
+                ));
+            }
+        }
+    }
+    if drain {
+        let timeout = Duration::from_secs(req["timeout_s"].as_u64().unwrap_or(DEFAULT_DRAIN_S));
+        wait_drained(shared, pipe, Instant::now() + timeout)?;
+    }
     let mut st = State::lock(shared);
     st.stopping = true;
     st.append(shared, "system", SYSTEM, |e| {
@@ -132,4 +169,52 @@ pub(super) fn stop(shared: &Shared, req: &Value) -> Res {
     st.save_snapshot(&shared.repo);
     shared.cv.notify_all();
     Ok(json!({"stopped": true}))
+}
+
+fn describe(tasks: &[Task]) -> String {
+    tasks
+        .iter()
+        .map(|t| format!("{} ({})", t.id, t.assignee.as_deref().unwrap_or("?")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Attende che nessun task sia running. Ogni evento sveglia la Condvar; il keepalive scopre
+/// un client sparito. In caso di timeout o abbandono il drain si annulla.
+fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), ApiError> {
+    let mut st = State::lock(shared);
+    loop {
+        let running = tasks::running(&st);
+        if running.is_empty() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let abandoned = if now >= deadline {
+            Some(format!("drain scaduto, task ancora running: {}", describe(&running)))
+        } else {
+            let (g, t) = shared.cv.wait_timeout(st, (deadline - now).min(KEEPALIVE)).unwrap_or_else(|p| p.into_inner());
+            st = g;
+            if t.timed_out() {
+                drop(st);
+                let mut w = pipe;
+                let gone = w.write_all(b"
+").is_err();
+                st = State::lock(shared);
+                gone.then(|| "drain annullato dall'utente".to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(why) = abandoned {
+            st.draining = false;
+            let text = format!("{why}: il broker resta attivo e accetta di nuovo claim");
+            st.append(shared, "system", SYSTEM, |e| {
+                e.room = Some(GENERAL.into());
+                e.to = vec![USER.into()];
+                e.body = json!({"text": text});
+            })
+            .map_err(io_err)?;
+            return Err(err("drain_cancelled", why));
+        }
+    }
 }

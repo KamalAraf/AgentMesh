@@ -6,11 +6,13 @@
 
 mod admin;
 mod messages;
+mod tasks;
 
 use crate::client::read_line_limited;
 use crate::log::EventLog;
 use crate::model::{self, Envelope, GENERAL, MAX_FRAME, PROTOCOL_VERSION, Subscription, SYSTEM, USER};
 use crate::repo::{self, Repo};
+use crate::task::Task;
 use crate::win;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -57,8 +59,12 @@ struct State {
     sessions: HashMap<String, Session>,
     dedup: HashMap<(String, String), u64>,
     dedup_order: VecDeque<(String, String)>,
+    /// Task per numero (ordine naturale: task-2 prima di task-10). Cambia solo tramite eventi.
+    tasks: BTreeMap<u64, Task>,
     since_snapshot: u32,
     stopping: bool,
+    /// `stop --drain` in corso: niente nuovi claim né retry.
+    draining: bool,
 }
 
 struct Shared {
@@ -140,6 +146,20 @@ impl State {
 
     /// Aggiorna lo stato derivato da un evento (usato anche nel replay all'avvio).
     fn note_event(&mut self, env: &Envelope) {
+        if env.kind == "task" {
+            if let Ok(task) = serde_json::from_value::<Task>(env.body["task"].clone()) {
+                // Assegnatario e reviewer seguono la stanza del task da quando ne fanno parte.
+                // shortcut: l'iscrizione resta anche dopo un release; toglierla se diventa rumore.
+                for a in task.assignee.iter().chain(task.reviewer.iter()) {
+                    if let Some(agent) = self.agents.get_mut(a) {
+                        if !agent.subs.iter().any(|s| s.room == task.id) {
+                            agent.subs.push(Subscription { room: task.id.clone(), joined_seq: env.seq });
+                        }
+                    }
+                }
+                self.tasks.insert(task.num(), task);
+            }
+        }
         if env.kind == "agent" && env.body["action"] == "added" {
             if let Some(id) = env.body["agent"].as_str() {
                 self.agents.insert(
@@ -213,7 +233,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
     // Il replay ricostruisce agenti e dedup; i cursori vengono da state.json.
     let mut replay: Vec<Envelope> = Vec::new();
     let log = EventLog::open(&repo.events_path(), |e| {
-        if e.kind == "agent" || e.client_ref.is_some() {
+        if e.kind == "agent" || e.kind == "task" || e.client_ref.is_some() {
             replay.push(e.clone());
         }
     })
@@ -226,8 +246,10 @@ pub fn run(repo: Repo) -> Result<(), String> {
         sessions: HashMap::new(),
         dedup: HashMap::new(),
         dedup_order: VecDeque::new(),
+        tasks: BTreeMap::new(),
         since_snapshot: 0,
         stopping: false,
+        draining: false,
     };
     for e in &replay {
         st.note_event(e);
@@ -306,7 +328,8 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(_), "agents") => Ok(admin::agents(&shared)),
             (Some(_), "status") => Ok(admin::status(&shared)),
             (Some(Who::User), "add") => admin::add(&shared, &req),
-            (Some(Who::User), "stop") => match admin::stop(&shared, &req) {
+            (Some(w), "task") => tasks::handle(&shared, w, &req),
+            (Some(Who::User), "stop") => match admin::stop(&shared, &req, &pipe) {
                 Ok(mut v) => {
                     v["ok"] = Value::Bool(true);
                     let _ = respond(&pipe, &v);

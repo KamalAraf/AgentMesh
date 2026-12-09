@@ -1,85 +1,10 @@
-//! Test di integrazione: binario vero, broker vero, repository git temporanei.
+//! Test di integrazione di broker, messaggi, bridge MCP e hook: binario vero, broker vero.
 
+mod common;
+
+use common::{EXE, TestRepo, mcp_session, seqs};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-const EXE: &str = env!("CARGO_BIN_EXE_agentmesh");
-
-/// Repository git temporaneo; alla fine ferma sempre il broker (anche se il test fallisce),
-/// altrimenti l'eseguibile resterebbe in uso e la build successiva fallirebbe.
-struct TestRepo {
-    dir: PathBuf,
-}
-
-impl TestRepo {
-    fn new(name: &str, ignore_tokens: bool) -> TestRepo {
-        let dir = std::env::temp_dir().join(format!("agentmesh-it-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.name", "Test"]);
-        git(&["config", "user.email", "test@example.invalid"]);
-        let ignore = if ignore_tokens { ".agentmesh/*\n!.agentmesh/agentmesh.toml\n" } else { "target/\n" };
-        std::fs::write(dir.join(".gitignore"), ignore).unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "init"]);
-        TestRepo { dir }
-    }
-
-    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(EXE).args(args).current_dir(cwd).output().unwrap()
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        self.run_in(&self.dir, args)
-    }
-
-    /// Esegue e pretende successo; restituisce stdout.
-    fn ok(&self, args: &[&str]) -> String {
-        let out = self.run(args);
-        assert!(
-            out.status.success(),
-            "{args:?} fallito: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).to_string()
-    }
-
-    fn json(&self, args: &[&str]) -> Value {
-        let mut a = args.to_vec();
-        a.push("--json");
-        serde_json::from_str(self.ok(&a).trim()).unwrap()
-    }
-
-    fn start(&self) {
-        self.ok(&["start", "--background"]);
-    }
-
-    fn events(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join(".agentmesh/events.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-}
-
-impl Drop for TestRepo {
-    fn drop(&mut self) {
-        let _ = self.run(&["stop", "--force"]);
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn seqs(v: &Value) -> Vec<u64> {
-    v["messages"].as_array().unwrap().iter().map(|m| m["seq"].as_u64().unwrap()).collect()
-}
+use std::process::Command;
 
 #[test]
 fn offline_commands_fail_and_never_autostart() {
@@ -297,25 +222,6 @@ fn long_poll_wakes_on_new_message() {
     assert!(elapsed.as_secs() < 10, "svegliato in {elapsed:?}, non alla scadenza");
 }
 
-/// Sessione MCP completa su stdio, come la farebbe un client AI.
-fn mcp_session(r: &TestRepo, agent: &str, lines: &[Value]) -> Vec<Value> {
-    use std::io::Write;
-    let mut child = Command::new(EXE)
-        .args(["mcp", "--agent", agent])
-        .current_dir(&r.dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = String::new();
-    for l in lines {
-        input += &format!("{l}\n");
-    }
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
-}
-
 #[test]
 fn mcp_bridge_reads_and_replies() {
     use serde_json::json;
@@ -340,7 +246,7 @@ fn mcp_bridge_reads_and_replies() {
     assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
     let tools: Vec<&str> = resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_agents"]);
+    assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_agents"]);
     let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");
     assert_eq!(resp[3]["result"]["isError"], false);

@@ -7,6 +7,7 @@ mod client;
 mod log;
 mod mcp;
 mod model;
+mod task;
 mod repo;
 mod win;
 

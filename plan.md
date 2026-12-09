@@ -373,6 +373,7 @@ Conseguenze per il piano:
 
 - **Richiesta/risposta + long-poll.** Su una named pipe sincrona di Windows, una `ReadFile` bloccata blocca anche le `WriteFile` di altri thread sullo stesso handle. Ogni connessione è quindi strettamente richiesta/risposta. I messaggi live arrivano con `inbox` + `wait_s`: il broker dorme su una `Condvar` e risponde appena arriva un evento. La chat usa due connessioni (invio e ricezione). Una connessione inattiva resta in `ReadFile`, quindi la chiusura del client si vede subito. Durante un'attesa il broker scrive ogni 10 s una riga vuota di keepalive, che rivela i client spariti.
 - **Ereditarietà degli handle.** Su Windows un figlio eredita tutti gli handle ereditabili del padre. Senza precauzioni il broker staccato ereditava la pipe da cui chi esegue `start` legge l'output, e quel lettore (un test, il tool Bash di un agente) restava appeso per sempre. `start` rende non ereditabili i propri stdin/stdout/stderr prima di lanciare il broker.
+- **Nessuna finestra.** Il broker parte con `CREATE_NO_WINDOW` (console invisibile), non con `DETACHED_PROCESS`: un processo senza console fa aprire a Windows una finestra visibile per ogni figlio console, come git. Con la console invisibile i figli la ereditano. Vale anche per i worker (fase 5).
 - **Eseguibile in uso.** Il broker è lo stesso `AgentMesh.exe`, e Windows non permette di sostituire un eseguibile in esecuzione: per aggiornarlo, e per ricompilare durante lo sviluppo, prima `stop`. I test di integrazione fermano sempre il proprio broker, anche quando falliscono.
 - **Messaggi di sistema.** Gli eventi di sistema pubblici (broker avviato/arrestato) non entrano nello stream degli agenti: sarebbero token sprecati a ogni lettura. Arrivano solo quelli indirizzati all'agente.
 - **Messaggi fermati dal limite di hop.** Restano nel log per l'utente ma sono esclusi dallo stream di **tutti** gli agenti, anche come messaggi pubblici della stanza; altrimenti un agente potrebbe riprendere il ping-pong.
@@ -405,6 +406,17 @@ Conseguenze per il piano:
 - `task new/list/show/claim/done/block/retry/release/cancel`, `depends_on`, controllo di sovrapposizione dei `paths`, un task attivo per agente, lease e `release --force`
 - worktree e branch al claim con `fork_point`, controllo di scope al done, pulizia sicura, trailer `AgentMesh-Agent`
 - **Done:** due agenti lavorano in parallelo su task diversi in worktree separati.
+
+#### Note di implementazione fase 3 (completata il 2026-12-09)
+
+- **Stato dei task dagli eventi.** Ogni transizione scrive un evento `task` con la fotografia completa del task; il replay ricostruisce la mappa. Nessun file in più, e replay e uso normale non possono divergere.
+- **Git fuori dal lock.** `claim`: sotto lock `open → claimed`, git crea il worktree senza lock, poi sotto lock `→ running` (o ritorno a `open` se git fallisce). `done` uguale: controlli git senza lock, poi la transizione solo se il task non è cambiato. `retry` è ammesso anche da `claimed`, per riprendere un claim interrotto da un crash.
+- **Notifiche.** Un evento `task` con `to` entra nello stream di quell'agente; l'assegnazione la firma `system`, perché un agente non riceve i propri eventi.
+- **Identità applicata dal codice.** `task done` rifiuta commit con autore o committer diversi da `user.email` del repository e commit con trailer `Co-authored-by`; avvisa se manca `AgentMesh-Agent`.
+- **Stop.** Senza opzioni rifiuta con task running; `--force` li porta a `blocked` con lease intatta; `--drain` blocca claim e retry, avvisa gli assegnatari e attende sulla Condvar, annullandosi da solo a timeout o se il client sparisce.
+- **Interfacce.** CLI `task ...`, `/task ...` in chat con la stessa sintassi, tool MCP `mesh_task` (tutte le azioni tranne `cancel`, riservata all'utente).
+- **Rimandati alla fase 5:** terminazione del Job Object nei `release --force` e nei `retry` con worker gestiti.
+- **Test:** 12 di integrazione sui task (lista F3), più gli unit test su path, id e durate.
 
 ### Fase 4: Review + merge
 
