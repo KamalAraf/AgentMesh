@@ -1,6 +1,7 @@
 //! Interfaccia a riga di comando: argomenti, dispatch e codici di uscita.
 
 mod broker;
+pub(crate) use broker::start_detached;
 mod merge;
 mod messages;
 mod setup;
@@ -27,8 +28,11 @@ Uso: AgentMesh.exe <comando> [opzioni]
   agents [--json]                      agenti registrati
   add <agent-id> --provider <claude|copilot|opencode|...> [--json]
                                        registra un agente e ne genera il token
-  mcp [--agent <id>] [--repo <path>]   server MCP stdio (lo avvia il client AI, non l'utente);
-                                       senza --agent usa la variabile AGENTMESH_AGENT
+  mcp [--agent <id> | --provider <cli>] [--repo <path>]
+                                       server MCP stdio (lo avvia il client AI, non l'utente);
+                                       senza --agent usa AGENTMESH_AGENT, altrimenti un id
+                                       automatico <cli>-N
+  setup <claude|copilot|opencode|all>  installa il plugin AgentMesh nella CLI dell'agente
   instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
   inbox [agent-id] --hook              per l'hook Stop (Claude Code, Copilot CLI): blocca la chiusura
                                        del turno solo se ci sono menzioni nuove
@@ -252,35 +256,24 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
                 Some(p) => std::path::PathBuf::from(p),
                 None => std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?,
             };
-            // Il bridge parte anche senza repository o senza id: i tool spiegheranno il problema al modello.
-            let (repo, agent) = match agent_id(a.get("agent")) {
-                Some(id) => (crate::repo::discover(&cwd), id),
-                None => (
-                    Err(format!(
-                        "id dell'agente mancante: imposta la variabile {AGENT_ENV} prima di avviare la CLI, oppure avvia il bridge con --agent <id>"
-                    )),
-                    "?".into(),
-                ),
-            };
-            crate::mcp::run(repo, agent).map_err(Fail::Other)
+            // Senza id esplicito il bridge ne chiede uno al broker per il suo provider (`--provider`).
+            let agent = crate::identity::explicit(a.get("agent"));
+            let provider = a.get("provider").map(String::from);
+            if agent.is_none() && provider.is_none() {
+                return Err(Fail::Usage(
+                    "mcp: serve --agent <id>, la variabile AGENTMESH_AGENT o --provider <cli>".into(),
+                ));
+            }
+            let repo = crate::repo::discover(&cwd);
+            crate::mcp::run(repo, agent, provider).map_err(Fail::Other)
         }
+        "setup" => setup::setup(a.pos.first().map(String::as_str)).map_err(Fail::Other),
         "instructions" => {
             setup::instructions(a.get("agent").unwrap_or("<agent-id>"));
             Ok(())
         }
         other => Err(Fail::Usage(format!("comando sconosciuto: '{other}'"))),
     }
-}
-
-/// Variabile con l'id dell'agente: i plugin delle CLI avviano `mcp` e l'hook senza `--agent`,
-/// così più istanze della stessa CLI lavorano in parallelo con id diversi.
-const AGENT_ENV: &str = "AGENTMESH_AGENT";
-
-fn agent_id(flag: Option<&str>) -> Option<String> {
-    flag.map(String::from)
-        .or_else(|| std::env::var(AGENT_ENV).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 fn user(repo: &Repo) -> Result<Client, Fail> {

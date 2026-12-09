@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// Attesa massima di `stop --drain` se non indicata.
 const DEFAULT_DRAIN_S: u64 = 600;
+/// Quanto resta riservato un id automatico prima che il bridge apra la sessione.
+const RESERVATION: Duration = Duration::from_secs(30);
 use crate::model::{self, GENERAL, PROTOCOL_VERSION, SYSTEM, USER};
 use crate::win;
 use serde_json::{Value, json};
@@ -43,6 +45,7 @@ pub(super) fn hello(
                 }
                 let pid = req["pid"].as_u64().unwrap_or(0);
                 st.sessions.insert(agent.to_string(), Session { conn, pid });
+                st.reserved.remove(agent);
                 *session_agent = Some(agent.to_string());
                 let a = agent.to_string();
                 st.append(shared, "agent", SYSTEM, |e| {
@@ -102,17 +105,28 @@ pub(super) fn status(shared: &Shared) -> Value {
 pub(super) fn add(shared: &Shared, req: &Value) -> Res {
     let id = req["agent"].as_str().unwrap_or("");
     model::validate_agent_id(id).map_err(|m| err("bad_agent_id", m))?;
-    let provider = req["provider"].as_str().unwrap_or("");
-    if provider.is_empty() || !provider.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-        return Err(err("bad_provider", "provider mancante o non valido (claude, copilot, opencode, ...)"));
-    }
+    let provider = valid_provider(req)?;
     let mut st = State::lock(shared);
     if st.agents.contains_key(id) {
         return Err(err("agent_exists", format!("'{id}' è già registrato")));
     }
+    let (_, seq) = register(&mut st, shared, id, provider)?;
+    Ok(json!({"agent": id, "provider": provider, "seq": seq}))
+}
+
+fn valid_provider(req: &Value) -> Result<&str, ApiError> {
+    let provider = req["provider"].as_str().unwrap_or("");
+    if provider.is_empty() || !provider.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(err("bad_provider", "provider mancante o non valido (claude, copilot, opencode, ...)"));
+    }
+    Ok(provider)
+}
+
+/// Registra l'agente e ne salva il token; restituisce token e seq dell'evento.
+fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result<(String, u64), ApiError> {
     let token = win::random_hex(16).map_err(|e| err("io_error", e.to_string()))?;
     let mut tokens = st.tokens.clone();
-    tokens.insert(id.to_string(), token);
+    tokens.insert(id.to_string(), token.clone());
     let data = serde_json::to_vec_pretty(&tokens).map_err(|e| err("io_error", e.to_string()))?;
     write_atomic(&shared.repo.tokens_path(), &data).map_err(|e| err("io_error", e.to_string()))?;
     st.tokens = tokens;
@@ -124,7 +138,38 @@ pub(super) fn add(shared: &Shared, req: &Value) -> Res {
         })
         .map_err(io_err)?;
     st.save_snapshot(&shared.repo);
-    Ok(json!({"agent": id, "provider": provider, "seq": env.seq}))
+    Ok((token, env.seq))
+}
+
+/// Id automatico per un bridge senza id: il primo `<provider>-N` registrato e non connesso,
+/// altrimenti uno nuovo. Resta riservato finché il bridge non apre la sessione.
+pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
+    let provider = valid_provider(req)?;
+    let mut st = State::lock(shared);
+    st.reserved.retain(|_, at| at.elapsed() < RESERVATION);
+    let prefix = format!("{provider}-");
+    let mut numbers: Vec<u64> =
+        st.agents.keys().filter_map(|id| id.strip_prefix(&prefix)?.parse().ok()).filter(|n| *n > 0).collect();
+    numbers.sort_unstable();
+    let free = numbers
+        .iter()
+        .map(|n| format!("{prefix}{n}"))
+        .find(|id| !st.sessions.contains_key(id) && !st.reserved.contains_key(id));
+    let (id, token, created) = match free {
+        Some(id) => {
+            let token =
+                st.tokens.get(&id).cloned().ok_or_else(|| err("io_error", format!("token di '{id}' mancante")))?;
+            (id, token, false)
+        }
+        None => {
+            let id = format!("{prefix}{}", numbers.last().copied().unwrap_or(0) + 1);
+            model::validate_agent_id(&id).map_err(|m| err("bad_agent_id", m))?;
+            let (token, _) = register(&mut st, shared, &id, provider)?;
+            (id, token, true)
+        }
+    };
+    st.reserved.insert(id.clone(), Instant::now());
+    Ok(json!({"agent": id, "token": token, "created": created}))
 }
 
 /// Arresto. Con task running: senza opzioni rifiuta, `force` li blocca (worktree e lease

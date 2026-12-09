@@ -4,6 +4,7 @@ mod broker;
 mod chat;
 mod cli;
 mod client;
+mod identity;
 mod log;
 mod mcp;
 mod merge;

@@ -6,6 +6,8 @@
       "command": "agentmesh",
       "args": [
         "mcp",
+        "--provider",
+        "copilot",
         "--repo",
         "${COPILOT_SESSION_CWD}"
       ]

@@ -72,6 +72,8 @@ struct State {
     draining: bool,
     /// Worker headless vivi, per task.
     workers: HashMap<String, workers::Worker>,
+    /// Id assegnati da `agent_auto` in attesa che il bridge apra la sessione.
+    reserved: HashMap<String, Instant>,
 }
 
 struct Shared {
@@ -255,6 +257,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         stopping: false,
         draining: false,
         workers: HashMap::new(),
+        reserved: HashMap::new(),
     };
     for e in &replay {
         st.note_event(e);
@@ -333,6 +336,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(_), "agents") => Ok(admin::agents(&shared)),
             (Some(_), "status") => Ok(admin::status(&shared)),
             (Some(Who::User), "add") => admin::add(&shared, &req),
+            (Some(Who::User), "agent_auto") => admin::agent_auto(&shared, &req),
             (Some(w), "task") => tasks::handle(&shared, w, &req),
             (Some(w), "review") => merge::review(&shared, w, &req),
             (Some(Who::User), "merge") => merge::handle(&shared, &req),
@@ -345,7 +349,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
                 }
                 Err(e) => Err(e),
             },
-            (Some(Who::Agent(_)), "add" | "stop" | "merge") => {
+            (Some(Who::Agent(_)), "add" | "agent_auto" | "stop" | "merge") => {
                 Err(err("forbidden", format!("'{op}' è riservato all'utente")))
             }
             (Some(_), _) => Err(err("unknown_op", format!("operazione sconosciuta: '{op}'"))),

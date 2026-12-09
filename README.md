@@ -29,9 +29,8 @@ Nella radice del repository:
 # .agentmesh/ contiene token e stato: va ignorato da git (tranne la config)
 Add-Content .gitignore ".agentmesh/*`n!.agentmesh/agentmesh.toml"
 
+AgentMesh.exe setup all             # una volta: plugin per Claude Code, Copilot CLI e OpenCode
 AgentMesh.exe start                 # avvia il broker in background e apre la chat
-AgentMesh.exe add claude-1 --provider claude
-AgentMesh.exe instructions --agent claude-1   # regole per l'agente e comandi di setup MCP
 ```
 
 Un agente può lavorare in due modi.
@@ -40,7 +39,9 @@ Un agente può lavorare in due modi.
 
 Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review` e `mesh_agents`.
 
-Il modo più semplice sono i plugin pronti in [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md), per Claude Code, Copilot CLI e OpenCode. Installano la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop. L'id dell'agente si sceglie per terminale con `$env:AGENTMESH_AGENT = "claude-1"`.
+Il modo più semplice è `agentmesh setup all`. Installa in Claude Code, Copilot CLI e OpenCode i plugin di [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md): la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop.
+
+Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso: `$env:AGENTMESH_AGENT = "claude-1"`.
 
 La configurazione manuale, senza plugin:
 

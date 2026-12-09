@@ -10,6 +10,13 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 /// Con `--json` non apre la chat: stampa pid e se il broker era già attivo.
+/// Avvio senza chat, per il bridge MCP: stessi controlli di `start`.
+pub(crate) fn start_detached(repo: &Repo) -> Result<u32, String> {
+    repo::check_git_version(&repo.root)?;
+    repo::check_tokens_ignored(repo)?;
+    spawn_broker(repo).map_err(|f| f.message())
+}
+
 pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
     repo::check_git_version(&repo.root)?;
     repo::check_tokens_ignored(repo)?;

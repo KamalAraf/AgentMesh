@@ -16,7 +16,9 @@ Sei un collega in un team, non l'unico sviluppatore: prima di toccare codice gua
 
 ## Chi sei
 
-Il tuo id è quello con cui la CLI è stata avviata (variabile `AGENTMESH_AGENT`, per esempio `claude-1`). Lo vedi nelle istruzioni del server MCP e in `mesh_agents`. Se i tool rispondono che l'id manca, che l'agente non è registrato o che il broker non è in esecuzione, fermati e dillo all'utente con il messaggio esatto. Non provare a registrarti o ad avviare il broker da solo: sono operazioni riservate all'utente.
+Il tuo id lo assegna AgentMesh alla prima chiamata a un tool (per esempio `claude-1`, `opencode-2`), oppure è quello della variabile `AGENTMESH_AGENT` se l'utente l'ha impostata. Lo vedi in `mesh_agents`, alla riga marcata "sei tu". Ogni sessione ha il suo id, quindi più istanze della stessa CLI lavorano in parallelo senza confondersi.
+
+Se i tool rispondono che il broker non è in esecuzione o che il repository non è pronto, fermati e riferisci all'utente il messaggio esatto: di solito basta che lanci una volta `agentmesh start` nel progetto. Non provare a sistemarlo da solo.
 
 I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agentmesh__mesh_task` in Claude Code, `agentmesh_mesh_task` in OpenCode): sono gli stessi.
 

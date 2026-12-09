@@ -8,7 +8,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-    SYSTEMTIME, WAIT_OBJECT_0,
+    STILL_ACTIVE, SYSTEMTIME, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -19,7 +19,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD,
+    THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -31,7 +32,8 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcessToken, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, OpenThread,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 
@@ -346,6 +348,54 @@ pub fn wait_process(process: &impl AsRawHandle, timeout: Duration) -> bool {
     let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
     // SAFETY: handle di processo valido per la durata della chiamata.
     unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+}
+
+/// Catena dei processi antenati di `pid`, dal padre in su (al massimo `depth`). Un pid riusato
+/// può creare cicli apparenti: ci si ferma al primo ripetuto.
+pub fn ancestors(pid: u32, depth: usize) -> Vec<u32> {
+    let mut parent = std::collections::HashMap::new();
+    // SAFETY: snapshot aperto qui e chiuso da OwnedHandle; PROCESSENTRY32W con dwSize.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return vec![];
+        }
+        let snap = OwnedHandle::from_raw_handle(snap);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap.as_raw_handle(), &mut entry) != 0;
+        while more {
+            parent.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snap.as_raw_handle(), &mut entry) != 0;
+        }
+    }
+    let mut chain = Vec::new();
+    let mut cur = pid;
+    while chain.len() < depth {
+        match parent.get(&cur) {
+            Some(&p) if p != 0 && p != pid && !chain.contains(&p) => {
+                chain.push(p);
+                cur = p;
+            }
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// true se il processo esiste ed è ancora in esecuzione.
+pub fn process_alive(pid: u32) -> bool {
+    // SAFETY: handle aperto e chiuso qui.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE as u32
+    }
 }
 
 #[cfg(test)]

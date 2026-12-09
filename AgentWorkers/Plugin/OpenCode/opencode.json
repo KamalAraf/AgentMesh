@@ -3,8 +3,12 @@
   "mcp": {
     "agentmesh": {
       "type": "local",
-      "command": ["agentmesh", "mcp"],
-      "environment": { "AGENTMESH_AGENT": "opencode-1" }
+      "command": [
+        "agentmesh",
+        "mcp",
+        "--provider",
+        "opencode"
+      ]
     }
   }
 }

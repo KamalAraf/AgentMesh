@@ -181,7 +181,10 @@ avviso: {w}"
 
 struct Bridge {
     repo: Result<Repo, String>,
+    /// Vuoto finché il broker non assegna un id automatico (`provider`).
     agent: String,
+    provider: Option<String>,
+    announced: Option<crate::identity::BridgeFile>,
     session: Option<Client>,
     out: Arc<Mutex<io::Stdout>>,
     cancelled: Arc<Mutex<HashSet<String>>>,
@@ -216,6 +219,9 @@ impl Bridge {
     /// Chiamata sulla connessione di sessione, riaperta se il broker è stato riavviato.
     fn call(&mut self, req: Value) -> Result<Value, ClientError> {
         let repo = self.repo.clone().map_err(ClientError::Io)?;
+        if self.agent.is_empty() {
+            self.resolve(&repo)?;
+        }
         for attempt in 0..2 {
             if self.session.is_none() {
                 self.session = Some(connect(&repo, &self.agent, true)?);
@@ -232,6 +238,22 @@ impl Bridge {
             }
         }
         unreachable!()
+    }
+
+    /// Id automatico dal broker, che si avvia da solo nei progetti già usati con AgentMesh
+    /// (`.agentmesh/events.jsonl` esiste): altrove serve un `agentmesh start` esplicito.
+    fn resolve(&mut self, repo: &Repo) -> Result<(), ClientError> {
+        let provider = self.provider.clone().unwrap_or_default();
+        let id = match crate::identity::assign(repo, &provider) {
+            Err(ClientError::Offline) if repo.dir.join("events.jsonl").exists() => {
+                crate::cli::start_detached(repo).map_err(ClientError::Io)?;
+                crate::identity::assign(repo, &provider)?
+            }
+            other => other?,
+        };
+        self.announced = crate::identity::BridgeFile::write(repo, &id);
+        self.agent = id;
+        Ok(())
     }
 
     fn handle(&mut self, msg: Value) {
@@ -257,7 +279,7 @@ impl Bridge {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "agentmesh", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": agent_rules(&self.agent),
+                    "instructions": agent_rules(if self.agent.is_empty() { "<id assegnato alla prima chiamata>" } else { &self.agent }),
                 }))
             }
             "ping" => Ok(json!({})),
@@ -391,11 +413,16 @@ impl Bridge {
     }
 }
 
-pub fn run(repo: Result<Repo, String>, agent: String) -> Result<(), String> {
-    crate::model::validate_agent_id(&agent)?;
+/// `agent` None: l'id lo assegna il broker per `provider` alla prima chiamata.
+pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<String>) -> Result<(), String> {
+    if let Some(a) = &agent {
+        crate::model::validate_agent_id(a)?;
+    }
     let mut bridge = Bridge {
         repo,
-        agent,
+        agent: agent.unwrap_or_default(),
+        provider,
+        announced: None,
         session: None,
         out: Arc::new(Mutex::new(io::stdout())),
         cancelled: Arc::new(Mutex::new(HashSet::new())),

@@ -1,6 +1,6 @@
 //! Messaggi e agenti: say, inbox (anche come hook Stop), agents, add.
 
-use super::{Args, Fail, agent_id, as_who, user};
+use super::{Args, Fail, as_who, user};
 use crate::chat;
 use crate::client::{self, Client, ClientError, Ident};
 use crate::mcp;
@@ -61,7 +61,7 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let agent = a.pos.first().map(String::as_str);
     if a.has("hook") {
         // Senza id (CLI avviata fuori da AgentMesh) l'hook non fa nulla: non deve mai disturbare.
-        return match agent_id(agent) {
+        return match crate::identity::explicit(agent).or_else(|| crate::identity::of_session(repo)) {
             Some(id) => inbox_hook(repo, &id),
             None => Ok(()),
         };

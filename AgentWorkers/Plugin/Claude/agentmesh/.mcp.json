@@ -4,6 +4,8 @@
       "command": "agentmesh",
       "args": [
         "mcp",
+        "--provider",
+        "claude",
         "--repo",
         "${CLAUDE_PROJECT_DIR}"
       ]
