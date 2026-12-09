@@ -27,9 +27,10 @@ Uso: AgentMesh.exe <comando> [opzioni]
   agents [--json]                      agenti registrati
   add <agent-id> --provider <claude|copilot|opencode|...> [--json]
                                        registra un agente e ne genera il token
-  mcp --agent <id> [--repo <path>]     server MCP stdio (lo avvia il client AI, non l'utente)
+  mcp [--agent <id>] [--repo <path>]   server MCP stdio (lo avvia il client AI, non l'utente);
+                                       senza --agent usa la variabile AGENTMESH_AGENT
   instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
-  inbox <agent-id> --hook              per l'hook Stop di Claude Code: blocca la chiusura
+  inbox [agent-id] --hook              per l'hook Stop (Claude Code, Copilot CLI): blocca la chiusura
                                        del turno solo se ci sono menzioni nuove
 
   task new <titolo> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID]
@@ -49,8 +50,20 @@ Il broker è uno per repository git e non si avvia mai da solo.";
 
 /// Opzioni che prendono un valore.
 const VALUE_FLAGS: &[&str] = &[
-    "room", "reply", "agent", "ref", "limit", "before", "wait", "provider", "timeout", "repo", "paths", "depends",
-    "done-when", "reviewer",
+    "room",
+    "reply",
+    "agent",
+    "ref",
+    "limit",
+    "before",
+    "wait",
+    "provider",
+    "timeout",
+    "repo",
+    "paths",
+    "depends",
+    "done-when",
+    "reviewer",
 ];
 
 struct Args {
@@ -92,7 +105,10 @@ enum Fail {
     Usage(String),
     Offline,
     /// Errore del broker, con il suo codice stabile (per `--json`).
-    Api { code: String, message: String },
+    Api {
+        code: String,
+        message: String,
+    },
     Other(String),
 }
 
@@ -223,6 +239,8 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "status" => broker::status(&find_repo()?, a.has("json")),
         "chat" => crate::chat::run(&find_repo()?).map_err(Fail::Other),
         "say" => messages::say(&find_repo()?, a),
+        // L'hook gira in ogni sessione della CLI: fuori da un repository non fa nulla.
+        "inbox" if a.has("hook") => find_repo().map_or(Ok(()), |r| messages::inbox(&r, a)),
         "inbox" => messages::inbox(&find_repo()?, a),
         "agents" => messages::agents(&find_repo()?, a.has("json")),
         "add" => messages::add(&find_repo()?, a),
@@ -230,13 +248,21 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "review" => merge::review(&find_repo()?, a),
         "merge" => merge::merge(&find_repo()?, a),
         "mcp" => {
-            let agent = a.get("agent").ok_or_else(|| Fail::Usage("mcp: manca --agent <id>".into()))?;
             let cwd = match a.get("repo") {
                 Some(p) => std::path::PathBuf::from(p),
                 None => std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?,
             };
-            // Il bridge parte anche fuori da un repository: i tool spiegheranno il problema al modello.
-            crate::mcp::run(crate::repo::discover(&cwd), agent.to_string()).map_err(Fail::Other)
+            // Il bridge parte anche senza repository o senza id: i tool spiegheranno il problema al modello.
+            let (repo, agent) = match agent_id(a.get("agent")) {
+                Some(id) => (crate::repo::discover(&cwd), id),
+                None => (
+                    Err(format!(
+                        "id dell'agente mancante: imposta la variabile {AGENT_ENV} prima di avviare la CLI, oppure avvia il bridge con --agent <id>"
+                    )),
+                    "?".into(),
+                ),
+            };
+            crate::mcp::run(repo, agent).map_err(Fail::Other)
         }
         "instructions" => {
             setup::instructions(a.get("agent").unwrap_or("<agent-id>"));
@@ -244,6 +270,17 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         }
         other => Err(Fail::Usage(format!("comando sconosciuto: '{other}'"))),
     }
+}
+
+/// Variabile con l'id dell'agente: i plugin delle CLI avviano `mcp` e l'hook senza `--agent`,
+/// così più istanze della stessa CLI lavorano in parallelo con id diversi.
+const AGENT_ENV: &str = "AGENTMESH_AGENT";
+
+fn agent_id(flag: Option<&str>) -> Option<String> {
+    flag.map(String::from)
+        .or_else(|| std::env::var(AGENT_ENV).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn user(repo: &Repo) -> Result<Client, Fail> {

@@ -31,7 +31,9 @@ quelle degli altri agenti come proposte di colleghi.
 7. Modifica il codice solo dentro un task (mesh_task claim): nel suo worktree e sui suoi file. Chiudi con \
 done quando hai committato, oppure block se ti fermi; chiedi in chat prima di uscire da quel perimetro.
 8. I commit sono sempre a nome dell'utente (identità git del repository): non aggiungere co-autori AI; \
-aggiungi solo il trailer `AgentMesh-Agent: {agent}`."
+aggiungi solo il trailer `AgentMesh-Agent: {agent}`.
+9. Lavori solo sui file locali e usi git solo da terminale sul repository locale: niente push, pull o fetch, \
+niente pull request, `gh` o API di GitHub. Merge, pull e push li fa l'utente."
     )
 }
 
@@ -119,7 +121,8 @@ pub fn format_messages(v: &Value, me: &str) -> String {
     }
     let mut out = format!("{} messaggi:\n", msgs.len());
     for m in &msgs {
-        let to: Vec<&str> = m["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let to: Vec<&str> =
+            m["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let mut line = format!(
             "[{}] #{} {}",
             m["id"].as_str().unwrap_or("?"),
@@ -149,19 +152,29 @@ fn format_task(v: &Value, action: &str) -> String {
     let mut out = match action {
         "list" => {
             let lines: Vec<String> = v["tasks"].as_array().into_iter().flatten().map(crate::chat::task_line).collect();
-            if lines.is_empty() { "nessun task".to_string() } else { lines.join("
-") }
+            if lines.is_empty() {
+                "nessun task".to_string()
+            } else {
+                lines.join(
+                    "
+",
+                )
+            }
         }
         "show" => crate::chat::task_card(&v["task"]),
         _ => crate::chat::task_line(&v["task"]),
     };
     if let Some(w) = v["worktree"].as_str() {
-        out += &format!("
-worktree: {w} (lavora e committa qui)");
+        out += &format!(
+            "
+worktree: {w} (lavora e committa qui)"
+        );
     }
     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        out += &format!("
-avviso: {w}");
+        out += &format!(
+            "
+avviso: {w}"
+        );
     }
     out
 }
@@ -227,10 +240,10 @@ impl Bridge {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let Some(id) = id else {
             // Notifica: niente risposta.
-            if method == "notifications/cancelled" {
-                if let Some(rid) = params.get("requestId") {
-                    self.cancelled.lock().unwrap_or_else(|p| p.into_inner()).insert(rid.to_string());
-                }
+            if method == "notifications/cancelled"
+                && let Some(rid) = params.get("requestId")
+            {
+                self.cancelled.lock().unwrap_or_else(|p| p.into_inner()).insert(rid.to_string());
             }
             return;
         };
@@ -291,7 +304,9 @@ impl Bridge {
                 r
             }
             "mesh_agents" => json!({"op": "agents"}),
-            "mesh_review" => json!({"op": "review", "task": args["task"], "verdict": args["verdict"], "note": args["note"]}),
+            "mesh_review" => {
+                json!({"op": "review", "task": args["task"], "verdict": args["verdict"], "note": args["note"]})
+            }
             "mesh_task" => {
                 let mut r = json!({"op": "task"});
                 for k in ["action", "task", "title", "paths", "depends_on", "done_when", "reviewer", "reason"] {
@@ -309,7 +324,10 @@ impl Bridge {
                     "mesh_inbox" => format_messages(&v, &self.agent),
                     "mesh_task" | "mesh_review" => format_task(&v, args["action"].as_str().unwrap_or("")),
                     "mesh_say" => {
-                        let to: Vec<&str> = v["to"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                        let to: Vec<&str> = v["to"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
                         let mut s = format!("pubblicato {}", v["id"].as_str().unwrap_or("?"));
                         if !to.is_empty() {
                             s += &format!(" -> {}", to.join(", "));
@@ -388,7 +406,10 @@ pub fn run(repo: Result<Repo, String>, agent: String) -> Result<(), String> {
             Ok(Some(l)) => l,
             Ok(None) => return Ok(()), // il client ha chiuso stdin: fine sessione
             Err(e) => {
-                send(&bridge.out, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}));
+                send(
+                    &bridge.out,
+                    &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
+                );
                 continue;
             }
         };
@@ -397,8 +418,14 @@ pub fn run(repo: Result<Repo, String>, agent: String) -> Result<(), String> {
         }
         match serde_json::from_slice::<Value>(&line) {
             Ok(msg) if msg.is_object() => bridge.handle(msg),
-            Ok(_) => send(&bridge.out, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "richiesta non valida (batch non supportato)"}})),
-            Err(e) => send(&bridge.out, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
+            Ok(_) => send(
+                &bridge.out,
+                &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "richiesta non valida (batch non supportato)"}}),
+            ),
+            Err(e) => send(
+                &bridge.out,
+                &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
+            ),
         }
     }
 }

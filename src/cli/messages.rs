@@ -1,11 +1,11 @@
 //! Messaggi e agenti: say, inbox (anche come hook Stop), agents, add.
 
-use super::{Args, Fail, as_who, user};
+use super::{Args, Fail, agent_id, as_who, user};
 use crate::chat;
 use crate::client::{self, Client, ClientError, Ident};
 use crate::mcp;
-use crate::win;
 use crate::repo::Repo;
+use crate::win;
 use serde_json::{Value, json};
 
 pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
@@ -23,13 +23,13 @@ pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
     if a.has("json") {
         println!("{v}");
     } else {
-        let to: Vec<&str> = v["to"].as_array().map(|x| x.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let to: Vec<&str> =
+            v["to"].as_array().map(|x| x.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let dest = if to.is_empty() { "pubblicato".to_string() } else { format!("→ {}", to.join(", ")) };
         println!("{} {dest}", v["id"].as_str().unwrap_or("?"));
     }
     Ok(())
 }
-
 
 /// Hook Stop di Claude Code: se ci sono menzioni nuove blocca la chiusura del turno e le passa
 /// al modello; altrimenti non fa nulla. Non deve mai impedire la chiusura per un errore.
@@ -60,8 +60,11 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
 pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let agent = a.pos.first().map(String::as_str);
     if a.has("hook") {
-        let agent = agent.ok_or_else(|| Fail::Usage("inbox --hook: manca l'agent-id".into()))?;
-        return inbox_hook(repo, agent);
+        // Senza id (CLI avviata fuori da AgentMesh) l'hook non fa nulla: non deve mai disturbare.
+        return match agent_id(agent) {
+            Some(id) => inbox_hook(repo, &id),
+            None => Ok(()),
+        };
     }
     let mut c = as_who(repo, agent)?;
     let limit = a.num("limit")?;
@@ -158,4 +161,3 @@ pub(super) fn add(repo: &Repo, a: &Args) -> Result<(), Fail> {
     );
     Ok(())
 }
-

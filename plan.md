@@ -344,9 +344,9 @@ Ambiente: Windows 11, git 2.51, Rust 1.100.1 stable `x86_64-pc-windows-msvc` (in
 |---|---|---|---|
 | Eseguibile reale | `~\.local\bin\claude.exe` (nativo) | shim npm `.cmd` → `node …\npm\node_modules\@github\copilot\npm-loader.js` | shim npm `.cmd` → `…\npm\node_modules\@opencode\cli\bin\opencode.exe` |
 | Headless | `claude -p` | `copilot -s` (oppure `-p <testo>`) | `opencode run` |
-| Prompt da stdin | ✅ verificato | ✅ verificato (stdin senza `-p`) | ✅ verificato |
+| Prompt da stdin | verificato | verificato (stdin senza `-p`) | verificato |
 | Permessi minimi | `--allowedTools`, `--disallowedTools`, `--permission-mode` | `--allow-tool`, `--deny-tool`, `--available-tools` | regole `permission` nella config; `--auto` approva solo ciò che non è negato |
-| Tool senza permesso in headless | da verificare in fase 5 | **negato senza bloccarsi, exit 0** ✅ verificato | da verificare in fase 5 |
+| Tool senza permesso in headless | da verificare in fase 5 | **negato senza bloccarsi, exit 0** (verificato) | da verificare in fase 5 |
 | Output strutturato | `--output-format json\|stream-json` | `--output-format json` (JSONL) | `--format json` |
 | Aggiunta server MCP | `claude mcp add <nome> -- <cmd…>` | `copilot mcp add <nome> -- <cmd…>` | `opencode mcp add <nome> -- <cmd…>` |
 | MCP di progetto | `.mcp.json` | `.mcp.json` o `.github/mcp.json` | config di progetto |
@@ -459,6 +459,15 @@ Conseguenze per il piano:
 - **Misure (release, 2026-12-09):** exe di 807 KiB; broker a riposo con 5,9 MiB di working set, 0,9 MiB privati e 4 thread. Misurate in locale: una pipeline CI non c'è ancora.
 - **README** con build, avvio, setup MCP per Claude Code, Copilot CLI e OpenCode, config dei worker, ciclo dei task, `--json` e sicurezza.
 - **Non fatto:** `merge preview --test` (facoltativo) e la CI. Le integrazioni per CLI (plugin, skill, hook per Claude, Copilot, OpenCode, Gemini, Codex, Qwen) sono il passo successivo.
+
+#### Integrazioni per CLI (2026-12-09)
+
+- **`AgentWorkers/Plugin/`** con una cartella per CLI: `Claude/` (marketplace locale e plugin), `GitHub-Copilot/` (plugin Agent Plugins 1.0) e `OpenCode/` (skill, `opencode.json` di esempio e `install.ps1`). La skill `agentmesh` è la stessa per tutte.
+- **Id dell'agente:** `mcp` e `inbox --hook` senza `--agent` leggono `AGENTMESH_AGENT`, così più istanze della stessa CLI lavorano in parallelo con id diversi, uno per terminale. Per OpenCode l'id sta nella config, perché il suo servizio in background non vede le variabili del terminale.
+- **Repository della sessione:** i client avviano i server dei plugin nella cartella del plugin, quindi il bridge riceve il progetto esplicitamente: `--repo ${CLAUDE_PROJECT_DIR}` e `--repo ${COPILOT_SESSION_CWD}`.
+- **Hook Stop** (Claude Code e Copilot, con il nome di evento di Claude): fuori da un repository o senza id esce con 0 senza output.
+- **Solo locale:** la skill, le regole MCP e il prompt dei worker vietano push, pull, fetch, pull request e API di GitHub. Gli agenti lavorano sui file locali e committano da terminale con l'identità dell'utente; merge, pull e push restano all'utente.
+- **Prova dal vivo:** Claude Code, Copilot CLI e OpenCode, ciascuno con il proprio plugin, in parallelo sullo stesso repository. Hanno preso tre task diversi, li hanno completati nei propri worktree e li hanno consegnati in review, con commit a nome dell'utente e trailer `AgentMesh-Agent`.
 
 ## Test
 

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agentmesh": {
+      "command": "agentmesh",
+      "args": [
+        "mcp",
+        "--repo",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
+}

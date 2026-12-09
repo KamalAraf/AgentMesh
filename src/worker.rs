@@ -123,7 +123,10 @@ pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         return parse_npm_shim(&text, dir).ok_or_else(|| {
-            format!("{} è uno script che AgentMesh non sa risolvere: in worker indica l'eseguibile reale", path.display())
+            format!(
+                "{} è uno script che AgentMesh non sa risolvere: in worker indica l'eseguibile reale",
+                path.display()
+            )
         });
     }
     Ok((path, vec![]))
@@ -145,7 +148,7 @@ Task: {id} - {title}\n",
 Branch: {branch}\n\
 File che puoi modificare: {paths}\n\n\
 Regole:\n\
-- Modifica solo quei file e solo in questo worktree. Non cambiare branch, non fare push.\n\
+- Modifica solo quei file e solo in questo worktree. Non cambiare branch, niente push, pull, pull request o API di GitHub.\n\
 - Non leggere, copiare né committare file segreti ({deny}).\n\
 - Committa il lavoro con git in questo worktree, con l'identità git già configurata (non cambiarla) e senza \
 trailer Co-authored-by; aggiungi al messaggio il trailer `AgentMesh-Agent: {agent}`.\n\
@@ -196,8 +199,7 @@ mod tests {
     const COPILOT_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\n\
 IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\n\
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@github\\copilot\\npm-loader.js\" %*\r\n";
-    const OPENCODE_SHIM: &str =
-        "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n";
+    const OPENCODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n";
 
     #[test]
     fn npm_shims_resolve_to_the_real_program() {
@@ -232,6 +234,9 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let y = &cfg.agents["yolo-1"];
         assert_eq!((y.timeout_s(), y.auto_start), (DEFAULT_TIMEOUT_S, true));
         assert_eq!(y.allow_all_flags(), ["--dangerously-skip-permissions"]);
-        assert!(toml::from_str::<Config>("[agents.x]\nworker = [\"a\"]\nboh = 1\n").is_err(), "chiavi sconosciute rifiutate");
+        assert!(
+            toml::from_str::<Config>("[agents.x]\nworker = [\"a\"]\nboh = 1\n").is_err(),
+            "chiavi sconosciute rifiutate"
+        );
     }
 }

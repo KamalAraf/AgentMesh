@@ -40,6 +40,10 @@ Un agente può lavorare in due modi.
 
 Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review` e `mesh_agents`.
 
+Il modo più semplice sono i plugin pronti in [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md), per Claude Code, Copilot CLI e OpenCode. Installano la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop. L'id dell'agente si sceglie per terminale con `$env:AGENTMESH_AGENT = "claude-1"`.
+
+La configurazione manuale, senza plugin:
+
 ```powershell
 # Claude Code
 claude mcp add agentmesh -- "C:\percorso\AgentMesh.exe" mcp --agent claude-1
