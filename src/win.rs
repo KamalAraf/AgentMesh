@@ -1,0 +1,304 @@
+//! Tutto il codice Windows/unsafe in un posto: named pipe con ACL, SID utente,
+//! numeri casuali crittografici, ora locale.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    LocalFree, SYSTEMTIME,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn from_wide_ptr(p: *const u16) -> String {
+    let mut len = 0;
+    // SAFETY: p è una stringa wide terminata da 0 restituita dall'API.
+    unsafe {
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+}
+
+pub fn pipe_path(name: &str) -> String {
+    format!(r"\\.\pipe\{name}")
+}
+
+/// SID testuale dell'utente del processo, per esempio `S-1-5-21-…`.
+pub fn current_user_sid() -> io::Result<String> {
+    // SAFETY: chiamate Win32 con buffer dimensionati come richiesto dall'API; handle chiuso.
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
+        // Buffer di u64 per avere l'allineamento corretto per TOKEN_USER.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s: *mut u16 = null_mut();
+        if ConvertSidToStringSidW(tu.User.Sid, &mut s) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let out = from_wide_ptr(s);
+        LocalFree(s.cast());
+        Ok(out)
+    }
+}
+
+/// Descrittore di sicurezza: accesso completo solo all'utente corrente, nessun altro
+/// (il DACL predefinito di una pipe darebbe lettura a Everyone e agli anonimi).
+pub struct PipeSecurity {
+    sd: PSECURITY_DESCRIPTOR,
+}
+
+// SAFETY: il descrittore è memoria immutabile allocata da LocalAlloc, usata solo in lettura.
+unsafe impl Send for PipeSecurity {}
+unsafe impl Sync for PipeSecurity {}
+
+impl PipeSecurity {
+    pub fn current_user_only() -> io::Result<PipeSecurity> {
+        let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: sddl è terminata da 0; sd viene liberato in Drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(PipeSecurity { sd })
+    }
+}
+
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        // SAFETY: allocato da ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe {
+            LocalFree(self.sd);
+        }
+    }
+}
+
+/// Crea un'istanza server della pipe. Con `first = true` fallisce se la pipe esiste già:
+/// è il lock del singleton (nessun lock file).
+pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::Result<File> {
+    let path = wide(&pipe_path(name));
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sec.sd,
+        bInheritHandle: 0,
+    };
+    let open_mode = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    // SAFETY: parametri validi; l'handle passa a File che lo chiude.
+    let h = unsafe {
+        CreateNamedPipeW(
+            path.as_ptr(),
+            open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            64 * 1024,
+            64 * 1024,
+            0,
+            &attrs,
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: handle valido e posseduto da noi.
+    Ok(unsafe { File::from_raw_handle(h) })
+}
+
+/// Attende (bloccando, senza consumare CPU) che un client si colleghi all'istanza.
+pub fn wait_for_client(pipe: &File) -> io::Result<()> {
+    // SAFETY: handle di pipe valido, I/O sincrono.
+    let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
+    if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Assicura che i dati scritti siano letti dal client prima di chiudere.
+pub fn flush_pipe(pipe: &File) {
+    // SAFETY: handle valido.
+    unsafe {
+        FlushFileBuffers(pipe.as_raw_handle());
+    }
+}
+
+/// Si collega al broker. NotFound = nessun broker in ascolto.
+pub fn connect_pipe(name: &str) -> io::Result<File> {
+    let path = pipe_path(name);
+    let wpath = wide(&path);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => return Ok(f),
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline => {
+                // Tutte le istanze occupate: si aspetta che il broker ne crei una nuova.
+                // SAFETY: stringa terminata da 0.
+                unsafe {
+                    WaitNamedPipeW(wpath.as_ptr(), 1000);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; n];
+    // SAFETY: buffer di n byte; nessun handle di algoritmo con il flag system-preferred.
+    let status = unsafe {
+        BCryptGenRandom(null_mut(), buf.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    };
+    if status != 0 {
+        return Err(io::Error::other(format!("BCryptGenRandom: 0x{status:08x}")));
+    }
+    Ok(buf)
+}
+
+pub fn random_hex(nbytes: usize) -> io::Result<String> {
+    Ok(random_bytes(nbytes)?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `2026-12-09T08:46:39Z` -> `09:46:39` nell'ora locale (ora legale inclusa).
+pub fn local_hms(ts: &str) -> String {
+    let Some((y, mo, d, h, mi, s)) = crate::model::parse_rfc3339(ts) else {
+        return ts.to_string();
+    };
+    let utc = SYSTEMTIME {
+        wYear: y,
+        wMonth: mo,
+        wDayOfWeek: 0,
+        wDay: d,
+        wHour: h,
+        wMinute: mi,
+        wSecond: s,
+        wMilliseconds: 0,
+    };
+    let mut local = utc;
+    // SAFETY: strutture valide; null = fuso orario corrente.
+    if unsafe { SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) } == 0 {
+        local = utc;
+    }
+    format!("{:02}:{:02}:{:02}", local.wHour, local.wMinute, local.wSecond)
+}
+
+/// Rende non ereditabili stdin/stdout/stderr di questo processo. Va chiamata prima di lanciare
+/// il broker staccato: altrimenti il broker erediterebbe la pipe da cui chi ha eseguito `start`
+/// legge l'output (un test, il tool Bash di un agente) e quel lettore non vedrebbe mai la fine.
+pub fn stop_inheriting_std_handles() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: handle standard del processo; si cambia solo il flag di ereditarietà.
+        unsafe {
+            let h = GetStdHandle(which);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// Attiva i colori ANSI nella console; restituisce false se l'output non è una console.
+pub fn enable_ansi() -> bool {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+    };
+    // SAFETY: handle standard del processo; nessuna memoria coinvolta.
+    unsafe {
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(h, &mut mode) == 0 {
+            return false;
+        }
+        SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn sid_and_random() {
+        assert!(current_user_sid().unwrap().starts_with("S-1-"));
+        let a = random_hex(16).unwrap();
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, random_hex(16).unwrap());
+    }
+
+    #[test]
+    fn pipe_singleton_and_roundtrip() {
+        let name = format!("agentmesh-test-{}", random_hex(8).unwrap());
+        let sec = PipeSecurity::current_user_only().unwrap();
+        let server = create_pipe_instance(&name, &sec, true).unwrap();
+        // Seconda istanza "first": deve fallire, è il lock del singleton.
+        assert!(create_pipe_instance(&name, &sec, true).is_err());
+        let n2 = name.clone();
+        let t = std::thread::spawn(move || {
+            let mut c = connect_pipe(&n2).unwrap();
+            c.write_all(b"ping\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(&c).read_line(&mut line).unwrap();
+            line
+        });
+        wait_for_client(&server).unwrap();
+        let mut line = String::new();
+        let mut r = BufReader::new(&server);
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line, "ping\n");
+        (&server).write_all(b"pong\n").unwrap();
+        assert_eq!(t.join().unwrap(), "pong\n");
+    }
+
+    #[test]
+    fn connect_to_missing_pipe_is_not_found() {
+        let err = connect_pipe("agentmesh-test-does-not-exist").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn local_time_format() {
+        assert_eq!(local_hms("garbage"), "garbage");
+        assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
+    }
+}

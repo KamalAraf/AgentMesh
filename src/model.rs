@@ -148,7 +148,7 @@ pub fn resolve_mentions(
     sender: &str,
 ) -> Result<Vec<String>, MentionError> {
     let mut to: Vec<String> = Vec::new();
-    let mut push = |id: &str, to: &mut Vec<String>| {
+    let push = |id: &str, to: &mut Vec<String>| {
         if id != sender && !to.iter().any(|x| x == id) {
             to.push(id.to_string());
         }
@@ -200,8 +200,17 @@ pub fn in_agent_stream(env: &Envelope, agent: &str, subs: &[Subscription]) -> bo
     if env.from == agent || !matches!(env.kind.as_str(), "chat" | "system") {
         return false;
     }
+    // Messaggio fermato dal limite di hop: resta nel log per l'utente, mai agli agenti.
+    if env.body["suppressed_to"].as_array().is_some_and(|a| !a.is_empty()) {
+        return false;
+    }
     if env.to.iter().any(|t| t == agent) {
         return true;
+    }
+    // Gli eventi di sistema pubblici (avvio/arresto del broker) sono rumore per un modello:
+    // a un agente arrivano solo quelli indirizzati a lui.
+    if env.kind == "system" {
+        return false;
     }
     match &env.room {
         Some(room) => subs.iter().any(|s| &s.room == room && env.seq > s.joined_seq),
@@ -385,6 +394,13 @@ mod tests {
         ));
         // stanza non iscritta senza menzione: esclusa
         assert!(!in_agent_stream(&env(14, "chat", Some("task-7"), "user", &[]), "claude-1", &subs));
+        // fermato dal limite di hop: escluso anche se pubblico nella stanza
+        let mut sup = env(16, "chat", Some(GENERAL), "copilot-1", &[]);
+        sup.body = serde_json::json!({"text": "x", "suppressed_to": ["claude-1"]});
+        assert!(!in_agent_stream(&sup, "claude-1", &subs));
+        // sistema pubblico escluso, sistema indirizzato incluso
+        assert!(!in_agent_stream(&env(17, "system", Some(GENERAL), "system", &[]), "claude-1", &subs));
+        assert!(in_agent_stream(&env(18, "system", Some(GENERAL), "system", &["claude-1"]), "claude-1", &subs));
         // receipt e altri kind: esclusi
         assert!(!in_agent_stream(&env(15, "receipt", None, "copilot-1", &["claude-1"]), "claude-1", &subs));
     }
