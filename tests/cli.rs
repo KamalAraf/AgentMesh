@@ -296,3 +296,107 @@ fn long_poll_wakes_on_new_message() {
     assert_eq!(v["messages"].as_array().unwrap().len(), 1);
     assert!(elapsed.as_secs() < 10, "svegliato in {elapsed:?}, non alla scadenza");
 }
+
+/// Sessione MCP completa su stdio, come la farebbe un client AI.
+fn mcp_session(r: &TestRepo, agent: &str, lines: &[Value]) -> Vec<Value> {
+    use std::io::Write;
+    let mut child = Command::new(EXE)
+        .args(["mcp", "--agent", agent])
+        .current_dir(&r.dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = String::new();
+    for l in lines {
+        input += &format!("{l}\n");
+    }
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+#[test]
+fn mcp_bridge_reads_and_replies() {
+    use serde_json::json;
+    let r = TestRepo::new("mcp", true);
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+    let ask = r.json(&["say", "@claude-1 quanto fa 2+2?"])["id"].as_str().unwrap().to_string();
+    let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let resp = mcp_session(
+        &r,
+        "claude-1",
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            call(3, "mesh_inbox", json!({})),
+            call(4, "mesh_say", json!({"text": "4", "reply_to": ask})),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "boh"}),
+        ],
+    );
+    assert_eq!(resp.len(), 5, "una risposta per richiesta, nessuna per la notifica: {resp:?}");
+    assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
+    assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
+    let tools: Vec<&str> = resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(tools, ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_agents"]);
+    let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");
+    assert_eq!(resp[3]["result"]["isError"], false);
+    assert_eq!(resp[4]["error"]["code"], -32601);
+    // la risposta è nella chat, legata alla domanda
+    let reply = r.events().into_iter().find(|e| e["from"] == "claude-1" && e["kind"] == "chat").unwrap();
+    assert_eq!(reply["reply_to"], ask.as_str());
+}
+
+#[test]
+fn mcp_bridge_explains_offline_broker() {
+    use serde_json::json;
+    let r = TestRepo::new("mcpoff", true);
+    let session = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mesh_inbox", "arguments": {}}}),
+    ];
+    let error_text = |resp: &[Value]| {
+        assert!(resp[0]["result"]["serverInfo"].is_object(), "initialize riesce sempre");
+        assert_eq!(resp[1]["result"]["isError"], true);
+        resp[1]["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    // agente mai registrato: il modello viene indirizzato a `add`
+    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("AgentMesh.exe add claude-1"));
+    // agente registrato ma broker spento: il modello viene indirizzato a `start`
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+    r.ok(&["stop"]);
+    assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("AgentMesh.exe start"));
+}
+
+#[test]
+fn stop_hook_blocks_only_on_new_mentions() {
+    use std::io::Write;
+    let r = TestRepo::new("hook", true);
+    let hook = |r: &TestRepo| {
+        let mut c = Command::new(EXE)
+            .args(["inbox", "claude-1", "--hook"])
+            .current_dir(&r.dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(b"{}").unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "l'hook non deve mai fallire");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(hook(&r), "", "broker spento: nessun blocco");
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+    r.ok(&["say", "pubblico"]);
+    assert_eq!(hook(&r), "", "senza menzioni non blocca");
+    r.ok(&["say", "@claude-1 rispondi"]);
+    let v: Value = serde_json::from_str(&hook(&r)).unwrap();
+    assert_eq!(v["decision"], "block");
+    assert!(v["reason"].as_str().unwrap().contains("@claude-1 rispondi"));
+    assert_eq!(hook(&r), "", "una menzione già presentata non blocca di nuovo");
+}

@@ -42,7 +42,7 @@ AgentMesh.exe task new|list|show|claim|done|block|retry|release|cancel ...
 AgentMesh.exe review <task-id> approve|changes "<nota>"
 AgentMesh.exe merge preview|apply
 AgentMesh.exe mcp --agent <agent-id>   # server MCP stdio: lo lanciano i client AI, non l'utente
-AgentMesh.exe instructions --provider <p>  # stampa le regole per CLAUDE.md / AGENTS.md
+AgentMesh.exe instructions --agent <id>  # regole per gli agenti e comandi di setup MCP
 ```
 
 - `start` è idempotente: se il broker è già attivo si collega e basta. Non c'è un `join` separato.
@@ -186,7 +186,7 @@ mesh_review(task_id, verdict, note)
 **Regole per l'agente.** Le regole (controllare `mesh_inbox` all'inizio e ai checkpoint, rispondere con `reply_to`, non usare `@all` senza motivo, non rispondere a se stessi, lavorare solo nel proprio worktree, `task block` prima di fermarsi) stanno in tre posti:
 1. nelle **descrizioni dei tool**, che i client mostrano sempre al modello;
 2. nel campo `instructions` del server MCP, che non tutti i client passano al modello (la fase 0 verifica quali lo fanno);
-3. in `AgentMesh.exe instructions --provider <p>`, che stampa lo stesso testo da incollare in `CLAUDE.md` o `AGENTS.md` per i client che ignorano `instructions`.
+3. in `AgentMesh.exe instructions --agent <id>`, che stampa lo stesso testo da incollare in `CLAUDE.md` o `AGENTS.md` per i client che ignorano `instructions`.
 
 Il limite va detto in modo esplicito: **non è una chat push in tempo reale**. Il modello legge solo quando ha un turno e chiama un tool. Se l'agente è inattivo, il messaggio resta `queued` o `delivered` e la chat lo mostra all'utente.
 
@@ -340,7 +340,7 @@ Ambiente: Windows 11, git 2.51, Rust 1.100.1 stable `x86_64-pc-windows-msvc` (in
 | Output strutturato | `--output-format json\|stream-json` | `--output-format json` (JSONL) | `--format json` |
 | Aggiunta server MCP | `claude mcp add <nome> -- <cmd…>` | `copilot mcp add <nome> -- <cmd…>` | `opencode mcp add <nome> -- <cmd…>` |
 | MCP di progetto | `.mcp.json` | `.mcp.json` o `.github/mcp.json` | config di progetto |
-| `instructions` MCP al modello | da verificare in fase 2 | **no per default**: solo con `--allow-all-mcp-server-instructions` o server in allowlist | da verificare in fase 2 |
+| `instructions` MCP al modello | **sì** (verificato in fase 2) | **no per default**: solo con `--allow-all-mcp-server-instructions` (verificato in fase 2) | **sì** (verificato in fase 2) |
 | Skill (`SKILL.md`) | `~/.claude/skills/`, `.claude/skills/` | `~/.copilot/skills/`, **`~/.agents/skills/`**, `.agents/skills/`, `.claude/skills/` | da verificare |
 
 Conseguenze per il piano:
@@ -351,7 +351,7 @@ Conseguenze per il piano:
 - **Modello OpenCode:** il modello predefinito può non essere disponibile ("not available in your country"). Il worker OpenCode deve indicare il modello con `-m` nella config (per esempio `opencode/big-pickle`, verificato).
 - **Istruzioni:** Copilot conferma che il campo `instructions` del server MCP non basta. Valgono le descrizioni dei tool e `AgentMesh.exe instructions`.
 - **Skill condivise:** la cartella `~/.agents/skills/` è letta da Copilot e usata da `npx skills` (che crea anche il collegamento per Claude Code). È il posto naturale per la skill globale di AgentMesh (fase 6).
-- Rimandati alle fasi in cui c'è il codice per provarli: `instructions` MCP e hook `Stop` (fase 2), comportamento dei permessi di Claude e OpenCode in headless (fase 5), disattivazione dei trailer di co-autore delle CLI (fase 3).
+- Rimandati alle fasi in cui c'è il codice per provarli: `instructions` MCP e hook `Stop` (fase 2, fatti: vedi le note della fase 2), comportamento dei permessi di Claude e OpenCode in headless (fase 5), disattivazione dei trailer di co-autore delle CLI (fase 3).
 
 ### Fase 1: Broker + chat
 
@@ -377,6 +377,18 @@ Conseguenze per il piano:
 - stati `delivered`/`presented`/`replied` visibili in chat
 - hook `Stop` opzionale per Claude Code
 - **Done:** Claude Code e OpenCode (e Copilot CLI, se la fase 0 conferma MCP), aperti dall'utente, si scambiano messaggi in `#general` **quando hanno un turno e chiamano i tool**, e l'utente vede le ricevute. Non è richiesta la consegna push in tempo reale.
+
+#### Note di implementazione fase 2 (completata il 2026-12-09)
+
+- **Tool:** in questa fase `mesh_inbox`, `mesh_say`, `mesh_wait` e `mesh_agents`. `mesh_task` arriva con la fase 3 e `mesh_review` con la fase 4: un tool che non fa ancora niente confonderebbe il modello.
+- **Prova reale con i 3 client**, ognuno con una domanda dell'utente in chat: tutti hanno letto la menzione con `mesh_inbox`, risposto con `mesh_say` e `reply_to` corretto, e l'utente ha visto la ricevuta `presented` e la risposta.
+  - **Claude Code:** `claude -p --mcp-config <file> --strict-mcp-config` (la configurazione dell'utente non si tocca). Il campo `instructions` arriva al modello.
+  - **Copilot CLI:** `copilot -s --additional-mcp-config @<file> --allow-tool agentmesh`. Il campo `instructions` arriva al modello **solo** con `--allow-all-mcp-server-instructions`: lo useranno il worker (fase 5) e le istruzioni di setup.
+  - **OpenCode:** legge i server MCP da `opencode.json` nella radice del progetto; la variabile `OPENCODE_CONFIG` viene ignorata. Il campo `instructions` arriva al modello. Il servizio in background `opencode serve --service` tiene vivi i bridge MCP anche dopo la fine di `opencode run`: per ricompilare o aggiornare `AgentMesh.exe` bisogna chiudere anche quei bridge.
+- **`mesh_wait`** usa una connessione propria in un thread, così `ping` e gli altri tool non si bloccano durante l'attesa. Aspetta in modalità peek e consuma i messaggi solo se la richiesta non è stata annullata (`notifications/cancelled`): un messaggio non risulta mai `presented` senza essere arrivato al modello. Se il client chiude stdin il bridge esce subito, anche con un'attesa in corso.
+- **Bridge resiliente:** `initialize` riesce anche fuori da un repository o con il broker spento; ogni tool spiega allora al modello cosa chiedere all'utente (`AgentMesh.exe start`). Se il broker si riavvia, la connessione di sessione si riapre da sola alla chiamata successiva.
+- **Hook `Stop` di Claude Code:** `AgentMesh.exe inbox <agent> --hook`. Restituisce `{"decision":"block","reason":...}` con i messaggi solo se ci sono menzioni nuove per l'agente; altrimenti non stampa nulla ed esce con 0, anche con il broker spento. Il comando esatto lo stampa `AgentMesh.exe instructions --agent <id>`.
+- **Test:** 3 di integrazione in più (sessione MCP completa, broker spento, hook).
 
 ### Fase 3: Task + worktree
 

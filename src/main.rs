@@ -4,6 +4,7 @@ mod broker;
 mod chat;
 mod client;
 mod log;
+mod mcp;
 mod model;
 mod repo;
 mod win;
@@ -31,12 +32,16 @@ Uso: AgentMesh.exe <comando> [opzioni]
   agents [--json]                      agenti registrati
   add <agent-id> --provider <claude|copilot|opencode|...>
                                        registra un agente e ne genera il token
+  mcp --agent <id> [--repo <path>]     server MCP stdio (lo avvia il client AI, non l'utente)
+  instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
+  inbox <agent-id> --hook              per l'hook Stop di Claude Code: blocca la chiusura
+                                       del turno solo se ci sono menzioni nuove
   version                              versione
 
 Il broker è uno per repository git e non si avvia mai da solo.";
 
 /// Opzioni che prendono un valore.
-const VALUE_FLAGS: &[&str] = &["room", "reply", "agent", "ref", "limit", "before", "wait", "provider", "timeout"];
+const VALUE_FLAGS: &[&str] = &["room", "reply", "agent", "ref", "limit", "before", "wait", "provider", "timeout", "repo"];
 
 struct Args {
     pos: Vec<String>,
@@ -145,6 +150,19 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "inbox" => inbox(&find_repo()?, a),
         "agents" => agents(&find_repo()?, a.has("json")),
         "add" => add(&find_repo()?, a),
+        "mcp" => {
+            let agent = a.get("agent").ok_or_else(|| Fail::Usage("mcp: manca --agent <id>".into()))?;
+            let cwd = match a.get("repo") {
+                Some(p) => std::path::PathBuf::from(p),
+                None => std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?,
+            };
+            // Il bridge parte anche fuori da un repository: i tool spiegheranno il problema al modello.
+            mcp::run(repo::discover(&cwd), agent.to_string()).map_err(Fail::Other)
+        }
+        "instructions" => {
+            instructions(a.get("agent").unwrap_or("<agent-id>"));
+            Ok(())
+        }
         other => Err(Fail::Usage(format!("comando sconosciuto: '{other}'"))),
     }
 }
@@ -277,8 +295,64 @@ fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
     Ok(())
 }
 
+fn instructions(agent: &str) {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "AgentMesh.exe".into());
+    let opencode = json!({"mcp": {"agentmesh": {"type": "local", "command": [&exe, "mcp", "--agent", agent], "enabled": true}}});
+    let hook = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": format!("\"{exe}\" inbox {agent} --hook")}]}]}});
+    print!(
+        "{rules}
+
+Setup (una volta per agente, dalla cartella del repository, con il broker avviato):
+  AgentMesh.exe add {agent} --provider <claude|copilot|opencode>
+
+Claude Code:
+  claude mcp add agentmesh -- \"{exe}\" mcp --agent {agent}
+  opzionale, per non chiudere il turno con menzioni non lette, in .claude/settings.local.json:
+  {hook}
+
+Copilot CLI (il campo instructions arriva al modello solo con questo flag):
+  copilot mcp add agentmesh -- \"{exe}\" mcp --agent {agent}
+  copilot --allow-all-mcp-server-instructions
+
+OpenCode (configurazione di progetto, opencode.json nella radice del repository):
+  {opencode}
+",
+        rules = mcp::agent_rules(agent)
+    );
+}
+
+/// Hook Stop di Claude Code: se ci sono menzioni nuove blocca la chiusura del turno e le passa
+/// al modello; altrimenti non fa nulla. Non deve mai impedire la chiusura per un errore.
+fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
+    use std::io::Read;
+    let mut ignored = Vec::new();
+    let _ = std::io::stdin().take(1024 * 1024).read_to_end(&mut ignored);
+    let run = || -> Result<Option<String>, ClientError> {
+        let token = client::load_token(repo, agent).map_err(ClientError::Io)?;
+        let mut c = Client::connect(repo, &Ident::Agent { id: agent.to_string(), token, session: false })?;
+        let peek = c.call(json!({"op": "inbox", "peek": true}))?;
+        let for_me = peek["messages"].as_array().is_some_and(|a| a.iter().any(|m| m["to_me"] == Value::Bool(true)));
+        if !for_me {
+            return Ok(None);
+        }
+        Ok(Some(mcp::format_messages(&c.call(json!({"op": "inbox"}))?, agent)))
+    };
+    if let Ok(Some(text)) = run() {
+        let reason = format!(
+            "Hai nuovi messaggi in AgentMesh. Leggili e rispondi con mesh_say (reply_to = id del messaggio) prima di chiudere:
+{text}"
+        );
+        println!("{}", json!({"decision": "block", "reason": reason}));
+    }
+    Ok(())
+}
+
 fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let agent = a.pos.first().map(String::as_str);
+    if a.has("hook") {
+        let agent = agent.ok_or_else(|| Fail::Usage("inbox --hook: manca l'agent-id".into()))?;
+        return inbox_hook(repo, agent);
+    }
     let mut c = as_who(repo, agent)?;
     let limit = a.num("limit")?;
     let mut req = json!({"op": "inbox", "peek": a.has("peek")});
