@@ -20,3 +20,10 @@ build/
 .venv/
 __pycache__/
 *.pyc
+
+# Rust
+target/
+
+# AgentMesh: stato locale della sessione (log, token, worktree); si versiona solo agentmesh.toml
+.agentmesh/*
+!.agentmesh/agentmesh.toml
