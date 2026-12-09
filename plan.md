@@ -199,13 +199,13 @@ Per lavori autonomi si usano le modalità non interattive delle CLI (`claude -p`
 ```toml
 [agents.copilot-1]
 provider = "copilot"
-worker = ["copilot", "-p", "@{prompt_file}"]   # argv, mai una stringa shell
+worker = ["copilot", "-s"]                 # argv, mai una stringa shell; il prompt arriva da stdin
 allow_tools = ["shell(git:*)", "write"]   # tradotti nei flag di allow-list del provider; mai "allow all"
 cwd = "{worktree}"
 timeout = "20m"
 ```
 
-**Avvio sicuro.** `worker` è un array argv. AgentMesh lo avvia con `std::process::Command`, senza shell, e sostituisce i segnaposto **per singolo argomento**. Il prompt non viene mai concatenato in una riga di comando: passa da stdin (`{stdin}`) o da un file temporaneo nel worktree (`{prompt_file}`), secondo ciò che il provider supporta. In questo modo virgolette e metacaratteri nel testo sono innocui, e si evita il limite di circa 32K caratteri della riga di comando di Windows. Le CLI installate via npm su Windows sono spesso shim `.cmd`, che `cmd.exe` interpreta: la fase 0 risolve l'eseguibile reale (`node <script>` o `.exe`). Se resta solo lo shim, nessun testo dell'utente o degli agenti va negli argomenti, solo il path del file del prompt.
+**Avvio sicuro.** `worker` è un array argv. AgentMesh lo avvia con `std::process::Command`, senza shell, e sostituisce i segnaposto **per singolo argomento**. Il prompt non viene mai concatenato in una riga di comando: passa sempre da stdin, che la fase 0 ha verificato su tutte e tre le CLI. In questo modo virgolette e metacaratteri nel testo sono innocui, e si evita il limite di circa 32K caratteri della riga di comando di Windows. Le CLI installate via npm su Windows sono spesso shim `.cmd`, che `cmd.exe` interpreta: la fase 0 risolve l'eseguibile reale (`node <script>` o `.exe`). Se resta solo lo shim, nessun testo dell'utente o degli agenti va comunque negli argomenti, perché il prompt viaggia su stdin.
 
 **Albero dei processi.** Ogni worker viene avviato sospeso (`CREATE_SUSPENDED`), assegnato a un **Job Object** dedicato con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` e solo dopo ripreso, così anche i processi figli che genera (shell, `node`, tool) restano nel job. Per terminarlo (timeout, `task cancel`, `stop --force`) si usa `TerminateJobObject`, che chiude l'intero albero. Prima di `task retry` o del rilascio della lease, il broker verifica con `QueryInformationJobObject` che il job abbia 0 processi attivi; altrimenti ritenta la terminazione e, se fallisce, lascia il task `blocked` con l'elenco dei PID superstiti. Se il broker va in crash, la chiusura dell'handle del job termina i worker: nessun processo orfano continua a scrivere nel worktree.
 
@@ -323,6 +323,33 @@ Le regole oneste:
 - Misura: memoria del bridge `mcp` idle (obiettivo ≤ 5 MiB).
 - Prototipo: pipe con `FIRST_PIPE_INSTANCE` + DACL in Rust, per misurare memoria idle e dimensione del binario.
 - Risultato: tabella delle capability reali per provider, da inserire in questo piano. Le funzioni che non esistono si tolgono.
+
+#### Risultati fase 0 (verificati il 2026-12-09)
+
+Ambiente: Windows 11, git 2.51, Rust 1.100.1 stable `x86_64-pc-windows-msvc` (installato con `winget install Rustlang.Rustup`), Visual Studio 2022 con strumenti C++ e Windows SDK 10.0.26100 (linker MSVC disponibile).
+
+| | Claude Code 2.1.340 | Copilot CLI 1.0.99 | OpenCode 2.3.0 |
+|---|---|---|---|
+| Eseguibile reale | `~\.local\bin\claude.exe` (nativo) | shim npm `.cmd` → `node …\npm\node_modules\@github\copilot\npm-loader.js` | shim npm `.cmd` → `…\npm\node_modules\@opencode\cli\bin\opencode.exe` |
+| Headless | `claude -p` | `copilot -s` (oppure `-p <testo>`) | `opencode run` |
+| Prompt da stdin | ✅ verificato | ✅ verificato (stdin senza `-p`) | ✅ verificato |
+| Permessi minimi | `--allowedTools`, `--disallowedTools`, `--permission-mode` | `--allow-tool`, `--deny-tool`, `--available-tools` | regole `permission` nella config; `--auto` approva solo ciò che non è negato |
+| Tool senza permesso in headless | da verificare in fase 5 | **negato senza bloccarsi, exit 0** ✅ verificato | da verificare in fase 5 |
+| Output strutturato | `--output-format json\|stream-json` | `--output-format json` (JSONL) | `--format json` |
+| Aggiunta server MCP | `claude mcp add <nome> -- <cmd…>` | `copilot mcp add <nome> -- <cmd…>` | `opencode mcp add <nome> -- <cmd…>` |
+| MCP di progetto | `.mcp.json` | `.mcp.json` o `.github/mcp.json` | config di progetto |
+| `instructions` MCP al modello | da verificare in fase 2 | **no per default**: solo con `--allow-all-mcp-server-instructions` o server in allowlist | da verificare in fase 2 |
+| Skill (`SKILL.md`) | `~/.claude/skills/`, `.claude/skills/` | `~/.copilot/skills/`, **`~/.agents/skills/`**, `.agents/skills/`, `.claude/skills/` | da verificare |
+
+Conseguenze per il piano:
+
+- **Worker e shim:** `copilot` e `opencode` sono shim `.cmd` npm. AgentMesh risolve lo shim (formato standard di `cmd-shim`: la riga con `"%dp0%\…"`) e avvia direttamente `node <script>` o l'`.exe`, mai il `.cmd`. Il prompt passa **sempre da stdin**, perché tutte e tre le CLI lo supportano: il segnaposto `{prompt_file}` non serve e si toglie.
+- **Nessun "consenti tutto":** l'help di Copilot dice che `--allow-all-tools` è "required for non-interactive mode", ma in pratica non lo è. Con `--allow-tool write` il worker scrive il file e senza permesso il tool viene negato. Resta quindi la regola dei permessi minimi.
+- **Tool negato = exit 0:** un worker a cui manca un permesso non si blocca e termina con successo senza aver fatto il lavoro. La regola "`waiting_review` solo con exit 0 **e** almeno un commit dopo `fork_point`" è indispensabile.
+- **Modello OpenCode:** il modello predefinito può non essere disponibile ("not available in your country"). Il worker OpenCode deve indicare il modello con `-m` nella config (per esempio `opencode/big-pickle`, verificato).
+- **Istruzioni:** Copilot conferma che il campo `instructions` del server MCP non basta. Valgono le descrizioni dei tool e `AgentMesh.exe instructions`.
+- **Skill condivise:** la cartella `~/.agents/skills/` è letta da Copilot e usata da `npx skills` (che crea anche il collegamento per Claude Code). È il posto naturale per la skill globale di AgentMesh (fase 6).
+- Rimandati alle fasi in cui c'è il codice per provarli: `instructions` MCP e hook `Stop` (fase 2), comportamento dei permessi di Claude e OpenCode in headless (fase 5), disattivazione dei trailer di co-autore delle CLI (fase 3).
 
 ### Fase 1: Broker + chat
 
