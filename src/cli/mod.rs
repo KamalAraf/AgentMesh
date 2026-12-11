@@ -26,6 +26,8 @@ Uso: agentmesh <comando> [opzioni]
   inbox [agent-id] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
                                        senza agente: ultimi messaggi; con agente: il suo stream
   agents [--json]                      agenti registrati
+  summary [--json]                     riassunto del progetto: situazione scritta dagli agenti e stato
+                                       (con il broker spento legge .agentmesh/AgentMesh-summary.md)
   add <agent-id> --provider <claude|copilot|opencode|...> [--json]
                                        registra un agente e ne genera il token
   mcp [--agent <id> | --provider <cli>] [--repo <path>]
@@ -252,6 +254,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "inbox" if a.has("hook") => find_repo().map_or(Ok(()), |r| messages::inbox(&r, a)),
         "inbox" => messages::inbox(&find_repo()?, a),
         "agents" => messages::agents(&find_repo()?, a.has("json")),
+        "summary" => messages::summary(&find_repo()?, a.has("json")),
         "add" => messages::add(&find_repo()?, a),
         "task" => tasks::run(&find_repo()?, a),
         "review" => merge::review(&find_repo()?, a),

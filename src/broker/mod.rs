@@ -7,6 +7,7 @@
 mod admin;
 mod merge;
 mod messages;
+mod summary;
 mod tasks;
 mod workers;
 
@@ -78,6 +79,9 @@ struct State {
     spawned: HashSet<String>,
     /// CLI che hanno già esaurito limiti o crediti su un task: il failover non le riprova.
     exhausted: HashMap<String, Vec<String>>,
+    /// Dati del riassunto che il resto dello stato non tiene.
+    recent: summary::Recent,
+    summary_every: u32,
 }
 
 struct Shared {
@@ -149,6 +153,11 @@ impl State {
         fill(&mut env);
         self.log.append(&env)?;
         self.note_event(&env);
+        self.recent.note(&env);
+        if matches!(kind, "task" | "chat" | "agent" | "summary") {
+            summary::write(self, shared);
+            summary::maybe_ask(self, shared);
+        }
         self.since_snapshot += 1;
         if self.since_snapshot >= SNAPSHOT_EVERY {
             self.save_snapshot(&shared.repo);
@@ -242,7 +251,9 @@ pub fn run(repo: Repo) -> Result<(), String> {
 
     // Il replay ricostruisce agenti e dedup; i cursori vengono da state.json.
     let mut replay: Vec<Envelope> = Vec::new();
+    let mut recent = summary::Recent::default();
     let log = EventLog::open(&repo.events_path(), |e| {
+        recent.note(e);
         if e.kind == "agent" || e.kind == "task" || e.client_ref.is_some() {
             replay.push(e.clone());
         }
@@ -264,6 +275,8 @@ pub fn run(repo: Repo) -> Result<(), String> {
         reserved: HashMap::new(),
         spawned: HashSet::new(),
         exhausted: HashMap::new(),
+        recent,
+        summary_every: crate::worker::summary_every(&repo),
     };
     for e in &replay {
         st.note_event(e);
@@ -286,6 +299,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
         st.save_snapshot(&repo);
+        summary::write(&st, &shared);
     }
 
     let mut pipe = first;
@@ -341,6 +355,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(w), "inbox") => messages::inbox(&shared, w, &req, Some(&pipe)),
             (Some(_), "agents") => Ok(admin::agents(&shared)),
             (Some(_), "status") => Ok(admin::status(&shared)),
+            (Some(w), "summary") => summary::handle(&shared, w, &req),
             (Some(Who::User), "add") => admin::add(&shared, &req),
             (Some(Who::User), "agent_auto") => admin::agent_auto(&shared, &req),
             (Some(w), "task") => tasks::handle(&shared, w, &req),

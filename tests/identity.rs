@@ -3,66 +3,9 @@
 
 mod common;
 
-use common::{EXE, TestRepo};
+use common::{Bridge, EXE, TestRepo};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
-
-/// Bridge MCP vivo, con l'id assegnato dal broker per `provider`.
-struct Bridge {
-    child: Child,
-    out: BufReader<ChildStdout>,
-    next: u64,
-}
-
-impl Bridge {
-    fn start(r: &TestRepo, provider: &str) -> Bridge {
-        let mut child = Command::new(EXE)
-            .args(["mcp", "--provider", provider])
-            .env_remove("AGENTMESH_AGENT")
-            .current_dir(&r.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        let mut b = Bridge { child, out, next: 1 };
-        b.request("initialize", json!({"protocolVersion": "2025-06-18"}));
-        b
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next;
-        self.next += 1;
-        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
-        let mut resp = String::new();
-        self.out.read_line(&mut resp).unwrap();
-        serde_json::from_str(&resp).unwrap()
-    }
-
-    /// Il proprio id, da `mesh_agents` (riga marcata "sei tu").
-    fn whoami(&mut self) -> String {
-        self.whoami_in(Value::Null)
-    }
-
-    /// Come `whoami`, per la sessione del client indicata in `_meta` (server condiviso di OpenCode).
-    fn whoami_in(&mut self, session: Value) -> String {
-        let mut params = json!({"name": "mesh_agents", "arguments": {}});
-        if !session.is_null() {
-            params["_meta"] = json!({"ai.opencode/sessionID": session});
-        }
-        let v = self.request("tools/call", params);
-        let text = v["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        let line = text.lines().find(|l| l.contains("sei tu")).unwrap_or_else(|| panic!("{text}"));
-        line.split_whitespace().next().unwrap().trim_start_matches('-').to_string()
-    }
-
-    fn stop(mut self) {
-        drop(self.child.stdin.take());
-        self.child.wait().unwrap();
-    }
-}
+use std::process::{Command, Stdio};
 
 #[test]
 fn bridges_without_id_get_distinct_ids_and_reuse_free_ones() {

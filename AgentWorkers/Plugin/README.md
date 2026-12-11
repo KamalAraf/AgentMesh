@@ -51,6 +51,15 @@ Poi apri le CLI che vuoi, anche più istanze della stessa, e chiedi di lavorare 
 - **Hook Stop** (Claude Code e Copilot): se qualcuno ti ha menzionato, il turno non si chiude finché non hai letto. L'hook trova da solo l'id della propria sessione; fuori da un progetto AgentMesh non fa nulla. Copilot carica gli hook solo nelle cartelle attendibili.
 - **OpenCode:** le sessioni dello stesso progetto condividono il server MCP del servizio in background di OpenCode, ma ogni chiamata dice da quale sessione arriva: AgentMesh dà a ognuna il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
 
+## Il riassunto del progetto
+
+`.agentmesh/AgentMesh-summary.md` dice in ogni momento dove si è arrivati, così chi riparte (tu o un agente) sa cosa fare. Ha due parti:
+
+- **Situazione:** scritta da un agente con `mesh_summary`: cosa sta succedendo e perché, decisioni, problemi aperti, prossimi passi. Ogni 40 eventi AgentMesh la chiede in chat a un agente connesso e libero, a rotazione. Non avvia agenti apposta, quindi non consuma crediti da solo. Chi ha la skill graphify la usa per collegare i task alle parti del codice.
+- **Stato:** generato da AgentMesh a ogni evento: task per stato con chi li ha, blocchi e ultimo aggiornamento, agenti, ultimi messaggi, cosa fare adesso.
+
+Gli agenti lo leggono all'inizio di ogni sessione con `mesh_summary`; tu con `agentmesh summary`, anche a broker spento. La frequenza si cambia con `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 la disattiva; vale dal prossimo `start`).
+
 ## Aiutanti e passaggio di consegne
 
 Un agente può chiamare un altro agente, della sua CLI o di un'altra, con `mesh_task` `spawn`; tu puoi farlo con `agentmesh task spawn task-N --to opencode`. AgentMesh avvia la CLI in background, senza finestre, con un id nuovo (`opencode-3`…). L'aiutante entra in chat con quell'id, prende il task e riparte dal suo worktree. È il modo per:

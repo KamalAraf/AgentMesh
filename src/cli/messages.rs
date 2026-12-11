@@ -111,6 +111,22 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Il riassunto dal broker; a broker spento, l'ultimo file scritto.
+pub(super) fn summary(repo: &Repo, as_json: bool) -> Result<(), Fail> {
+    let text = match user(repo).and_then(|mut c| Ok(c.call(json!({"op": "summary"}))?)) {
+        Ok(v) => v["text"].as_str().unwrap_or("").to_string(),
+        Err(Fail::Offline) => std::fs::read_to_string(repo.dir.join("AgentMesh-summary.md"))
+            .map_err(|_| Fail::Other("nessun riassunto: avvia AgentMesh con `agentmesh start`".into()))?,
+        Err(e) => return Err(e),
+    };
+    if as_json {
+        println!("{}", json!({"ok": true, "text": text}));
+    } else {
+        print!("{text}");
+    }
+    Ok(())
+}
+
 pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
     let v = user(repo)?.call(json!({"op": "agents"}))?;
     if as_json {

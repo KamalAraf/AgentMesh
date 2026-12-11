@@ -24,6 +24,7 @@ I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agen
 
 ## Il ciclo di lavoro
 
+0. **Riparti dal riassunto.** All'inizio di ogni sessione chiama `mesh_summary`: la situazione scritta dagli agenti (cosa sta succedendo e perché) e lo stato aggiornato (task, chi li ha, blocchi, ultimi messaggi, cosa fare adesso). Lo stesso testo è in `.agentmesh/AgentMesh-summary.md`.
 1. **Leggi la chat.** Chiama `mesh_inbox`: messaggi nuovi, assegnazioni, verdetti di review. Quelli marcati `A TE` ti riguardano direttamente.
 2. **Guarda i task.** `mesh_task` con `action: "list"`. Prendi un task `open` adatto a te, oppure, se l'utente ti ha chiesto un lavoro che non è ancora un task, crealo (vedi "Dividere il lavoro").
 3. **Prendi il task.** `mesh_task` con `action: "claim"` e `task: "task-N"`. La risposta contiene il **worktree** (per esempio `C:\repo\.agentmesh\worktrees\task-N`) e il branch `mesh/task-N`. Puoi avere un solo task attivo alla volta.
@@ -47,6 +48,25 @@ I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agen
    Se un controllo fallisce, il messaggio dice cosa correggere: correggi e ripeti `done`.
 7. **Mentre aspetti la review non stare fermo:** fai la review dei task altrui in `waiting_review`, oppure prendi il task successivo.
 8. **Se la review chiede modifiche** (`changes`), il task torna a te in `running` con la nota del reviewer nella inbox: applica le modifiche nello stesso worktree, committa e rifai `done`.
+
+## Il riassunto del progetto
+
+Ogni tanto AgentMesh chiede in chat a uno degli agenti connessi di aggiornare la situazione (`summary_every` eventi, default 40, in `agentmesh.toml`; 0 la disattiva). Se tocca a te, o dopo un passaggio importante:
+
+1. leggi con `mesh_summary` e con `mesh_inbox` cosa è successo;
+2. scrivi con `mesh_summary` e `text` una situazione breve, al massimo una quarantina di righe: cosa sta succedendo e perché, decisioni prese, problemi aperti, prossimi passi. Non ripetere lo stato, che AgentMesh scrive da solo.
+
+Il testo sostituisce quello precedente: riprendi le parti che valgono ancora.
+
+### Con graphify
+
+Se hai la skill graphify, o nel repository c'è `graphify-out/`, usala per capire il codice prima di dividere il lavoro o di scrivere il riassunto:
+
+- **dividere il lavoro:** le comunità del grafo indicano moduli che si possono assegnare a task diversi senza sovrapporsi;
+- **review:** il grafo mostra cosa dipende dai file modificati;
+- **riassunto:** collega ogni task alle parti del codice che tocca, partendo da `graphify-out/GRAPH_REPORT.md`.
+
+Non generare il grafo dentro un worktree: `graphify-out/` va prodotto nel repository principale, e solo se l'utente lo chiede.
 
 ## Dividere il lavoro
 

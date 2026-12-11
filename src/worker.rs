@@ -76,6 +76,9 @@ struct Config {
     /// CLI da provare, in ordine, quando un worker si ferma per limiti o crediti esauriti.
     #[serde(default)]
     failover: Option<Vec<String>>,
+    /// Ogni quanti eventi chiedere a un agente di aggiornare il riassunto (0: mai).
+    #[serde(default)]
+    summary_every: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -141,6 +144,11 @@ pub fn provider_config(repo: &Repo, provider: &str) -> Result<AgentConfig, Strin
         .find(|(p, _)| *p == provider)
         .ok_or_else(|| format!("nessun worker per '{provider}': aggiungi [providers.{provider}] in agentmesh.toml"))?;
     Ok(AgentConfig { worker: argv.iter().map(|a| a.to_string()).collect(), timeout: None, auto_start: false })
+}
+
+/// Ogni quanti eventi si chiede il riassunto a un agente; letto all'avvio del broker.
+pub fn summary_every(repo: &Repo) -> u32 {
+    load(repo).ok().and_then(|c| c.summary_every).unwrap_or(40)
 }
 
 /// CLI per il failover, nell'ordine scelto (default: le tre con un preset).

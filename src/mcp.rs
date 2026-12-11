@@ -23,7 +23,8 @@ pub fn agent_rules(agent: &str) -> String {
 che lavorano sullo stesso repository.
 
 Regole:
-1. Chiama mesh_inbox all'inizio di ogni lavoro, ai checkpoint e prima di chiudere il turno. \
+1. All'inizio della sessione chiama mesh_summary: dice cosa sta succedendo, perché e da dove ripartire. \
+Chiama mesh_inbox all'inizio di ogni lavoro, ai checkpoint e prima di chiudere il turno. \
 I messaggi marcati \"A TE\" ti menzionano e meritano una risposta; gli altri sono contesto.
 2. Rispondi con mesh_say passando sempre reply_to con l'id del messaggio (msg-N).
 3. Menziona con @agent-id solo chi deve agire o rispondere. Usa @all solo se serve davvero a tutti.
@@ -108,6 +109,16 @@ fn tools() -> Value {
                     "note": {"type": "string", "description": "Cosa hai controllato, quali test hai eseguito e, per changes, cosa va cambiato."}
                 },
                 "required": ["task", "verdict", "note"]
+            }
+        },
+        {
+            "name": "mesh_summary",
+            "description": "Riassunto del progetto AgentMesh: la situazione scritta dagli agenti (cosa sta succedendo e perché) e lo stato aggiornato (task, chi li ha, blocchi, ultimi messaggi, cosa fare adesso). Chiamalo all'inizio di ogni sessione per sapere da dove ripartire. Con text scrivi tu la situazione, quando AgentMesh te lo chiede o dopo un passaggio importante: cosa sta succedendo e perché, decisioni prese, problemi aperti, prossimi passi. Il testo sostituisce la situazione precedente, quindi riprendi ciò che vale ancora.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Solo per scrivere: la nuova situazione, in Markdown (al massimo una quarantina di righe)."}
+                }
             }
         },
         {
@@ -375,6 +386,13 @@ impl Bridge {
                 r
             }
             "mesh_agents" => json!({"op": "agents"}),
+            "mesh_summary" => {
+                let mut r = json!({"op": "summary"});
+                if let Some(t) = args["text"].as_str() {
+                    r["text"] = json!(t);
+                }
+                r
+            }
             "mesh_review" => {
                 json!({"op": "review", "task": args["task"], "verdict": args["verdict"], "note": args["note"]})
             }
@@ -407,6 +425,7 @@ impl Bridge {
                 match name {
                     "mesh_inbox" => format_messages(&v, &me),
                     "mesh_task" | "mesh_review" => format_task(&v, args["action"].as_str().unwrap_or("")),
+                    "mesh_summary" => v["text"].as_str().unwrap_or("").to_string(),
                     "mesh_say" => {
                         let to: Vec<&str> = v["to"]
                             .as_array()

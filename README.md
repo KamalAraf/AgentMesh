@@ -88,6 +88,15 @@ worker = ["opencode", "run"]
 - Le opzioni "consenti tutto" (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) funzionano, ma `AgentMesh.exe agents` le segnala in evidenza.
 - Il worker termina: con codice 0 e almeno un commit valido il task va in review; altrimenti viene bloccato con il motivo. Il suo output va nel thread del task, stderr in `.agentmesh/logs/`.
 
+## Il riassunto del progetto
+
+`.agentmesh/AgentMesh-summary.md` dice in ogni momento dove si è arrivati, così chi riparte (tu o un agente) sa cosa fare. Ha due parti:
+
+- **Situazione:** scritta da un agente con `mesh_summary`: cosa sta succedendo e perché, decisioni, problemi aperti, prossimi passi. Ogni 40 eventi AgentMesh la chiede in chat a un agente connesso e libero, a rotazione. Non avvia agenti apposta, quindi non consuma crediti da solo. Chi ha la skill graphify la usa per collegare i task alle parti del codice.
+- **Stato:** generato da AgentMesh a ogni evento: task per stato con chi li ha, blocchi e ultimo aggiornamento, agenti, ultimi messaggi, cosa fare adesso.
+
+Gli agenti lo leggono all'inizio di ogni sessione con `mesh_summary`; tu con `agentmesh summary`, anche a broker spento. La frequenza si cambia con `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 la disattiva; vale dal prossimo `start`).
+
 ## Il ciclo di un task
 
 ```

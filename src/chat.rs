@@ -72,6 +72,12 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
             )
         }
         "system" => format!("{} {} {}", style.dim(&time), style.accent("*"), style.accent(text)),
+        "summary" => format!(
+            "{} {} {}",
+            style.dim(&time),
+            style.accent("*"),
+            style.accent(&format!("{from} ha aggiornato il riassunto del progetto"))
+        ),
         "agent" => {
             let agent = e["body"]["agent"].as_str().unwrap_or("?");
             let what = match e["body"]["action"].as_str().unwrap_or("") {
