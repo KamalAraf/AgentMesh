@@ -4,9 +4,9 @@ Ogni cartella collega una CLI ad AgentMesh e le insegna a lavorare in parallelo 
 
 | Cartella | CLI | Cosa contiene |
 |---|---|---|
-| `Claude/` | Claude Code | plugin (marketplace locale): skill, server MCP, hook Stop |
-| `GitHub-Copilot/` | GitHub Copilot CLI | plugin (formato Agent Plugins 1.0): skill, server MCP, hook Stop |
-| `OpenCode/` | OpenCode | skill e configurazione MCP |
+| `Claude/` | Claude Code | plugin (marketplace locale): skill, server MCP, hook Stop; `setup.cmd` |
+| `GitHub-Copilot/` | GitHub Copilot CLI | plugin (formato Agent Plugins 1.0): skill, server MCP, hook Stop; `setup.cmd` |
+| `OpenCode/` | OpenCode | skill e configurazione MCP; `setup.cmd` |
 
 La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
 
@@ -18,7 +18,7 @@ La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
 
 ## Installazione
 
-Doppio clic su `setup.cmd` nella radice del progetto AgentMesh, oppure, se l'exe è già installato:
+Per un agente solo: doppio clic sul `setup.cmd` nella sua cartella (`Claude\setup.cmd`, `GitHub-Copilot\setup.cmd`, `OpenCode\setup.cmd`). Per tutti e tre: doppio clic sul `setup.cmd` nella radice del progetto AgentMesh. Se l'exe è già installato basta anche:
 
 ```
 agentmesh setup all          # oppure: setup claude | setup copilot | setup opencode

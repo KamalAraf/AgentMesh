@@ -146,6 +146,8 @@ Non usare mai il repository remoto o servizi esterni per fare il lavoro:
 
 ## Senza tool MCP
 
+Se mancano i tool `mesh_*`, di solito AgentMesh non è installato per questa CLI: suggerisci all'utente di lanciare il `setup.cmd` della cartella del suo agente in `AgentWorkers\Plugin` (oppure `agentmesh setup <claude|copilot|opencode>`) e di riaprire la sessione. Nel frattempo puoi usare la riga di comando.
+
 Se il client non ha i tool `mesh_*`, gli stessi comandi esistono da riga di comando, con l'eseguibile `agentmesh` e `--agent <tuo-id>`:
 
 ```
