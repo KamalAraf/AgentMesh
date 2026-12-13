@@ -125,7 +125,10 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
             out.push('\n');
         }
         if v["more"] == Value::Bool(true) {
-            out.push_str("(more messages available: repeat the command)\n");
+            out.push_str(&match v["oldest"].as_u64() {
+                Some(o) => format!("(older messages: add --before {o})\n"),
+                None => "(more messages available: repeat the command)\n".to_string(),
+            });
         }
     }
     write_out(&out).map_err(|e| Fail::Other(format!("stdout: {e}")))?;
