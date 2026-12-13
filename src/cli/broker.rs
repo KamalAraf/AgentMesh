@@ -12,14 +12,12 @@ use std::time::{Duration, Instant};
 /// Start without the chat, for the MCP bridge: same checks as `start`.
 pub(crate) fn start_detached(repo: &Repo) -> Result<u32, String> {
     repo::check_git_version(&repo.root)?;
-    repo::check_tokens_ignored(repo)?;
     spawn_broker(repo).map_err(|f| f.message())
 }
 
 /// With `--json` it does not open the chat: it prints the pid and whether the broker was already running.
 pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
     repo::check_git_version(&repo.root)?;
-    repo::check_tokens_ignored(repo)?;
     let (pid, already) = match Client::connect(repo, &Ident::User) {
         Ok(mut c) => (c.call(json!({"op": "status"}))?["pid"].as_u64().unwrap_or(0) as u32, true),
         Err(ClientError::Offline) => (spawn_broker(repo)?, false),
@@ -71,7 +69,7 @@ fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
                 let s = c.call(json!({"op": "status"}))?;
                 return Ok(s["pid"].as_u64().unwrap_or(0) as u32);
             }
-            Err(ClientError::Offline) => {}
+            Err(ClientError::Offline | ClientError::Io(_)) => {}
             Err(e) => return Err(e.into()),
         }
         if let Ok(Some(status)) = child.try_wait() {

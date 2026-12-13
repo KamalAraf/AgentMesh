@@ -51,8 +51,14 @@ fn strip_verbatim(p: &Path) -> PathBuf {
 /// Finds the repository starting from `cwd`. The identity uses git's *common dir*, so an
 /// agent worktree finds the same broker as the main repository.
 pub fn discover(cwd: &Path) -> Result<Repo, String> {
-    let common = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .map_err(|_| "not in a git repository: AgentMesh works only inside a repository".to_string())?;
+    let common = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map_err(|_| {
+        if let Ok(version) = git(cwd, &["--version"])
+            && let Some(message) = old_git_version_message(&version)
+        {
+            return message;
+        }
+        "not in a git repository: AgentMesh works only inside a repository".to_string()
+    })?;
     let canon = std::fs::canonicalize(&common).map_err(|e| format!("cannot resolve {common}: {e}"))?;
     // Only repositories with `.git` as a folder: bare repositories and submodules are not supported.
     if canon.file_name().and_then(|n| n.to_str()) != Some(".git") {
@@ -62,6 +68,14 @@ pub fn discover(cwd: &Path) -> Result<Repo, String> {
     let id = format!("{:016x}", fnv1a64(key.as_bytes()));
     let root = strip_verbatim(canon.parent().unwrap_or(&canon));
     Ok(Repo { dir: root.join(".agentmesh"), root, pipe_name: format!("agentmesh-{id}") })
+}
+
+fn old_git_version_message(version: &str) -> Option<String> {
+    let number = version.split_whitespace().nth(2)?;
+    let mut parts = number.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    ((major, minor) < (2, 31)).then(|| format!("AgentMesh needs git 2.31 or newer (found {version})"))
 }
 
 /// AgentMesh uses `git merge-tree --write-tree`, available since git 2.38.
@@ -84,11 +98,11 @@ const ROLES_LINE: &str = "!.agentmesh/roles/";
 /// Tokens must never end up in a commit. If git does not ignore `.agentmesh/`, AgentMesh appends
 /// its lines at the end of the project's .gitignore (or creates it). `start` refuses only if the tokens
 /// stay visible to git (for example because they were already committed).
-pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
+pub fn check_tokens_ignored(repo: &Repo) -> Result<Option<String>, String> {
     let ignored = || ignored_by_git(repo, ".agentmesh/tokens.json");
     let path = repo.root.join(".gitignore");
     if ignored() {
-        return Ok(());
+        return Ok(None);
     }
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if !current.contains(".agentmesh/*") {
@@ -96,9 +110,9 @@ pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
         let gap = if current.is_empty() { "" } else { "\n" };
         std::fs::write(&path, format!("{current}{sep}{gap}{GITIGNORE_BLOCK}"))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        eprintln!("AgentMesh: added the .agentmesh/ lines to .gitignore (remember to commit it)");
+        let warning = "AgentMesh: added the .agentmesh/ lines to .gitignore (remember to commit it)".to_string();
         if ignored() {
-            return Ok(());
+            return Ok(Some(warning));
         }
     }
     Err(".agentmesh/tokens.json is visible to git (maybe it was already committed): remove it with \
@@ -150,5 +164,15 @@ mod tests {
         assert_eq!(a.root, b.root);
         assert!(a.dir.ends_with(".agentmesh"));
         check_git_version(&here).unwrap();
+    }
+
+    #[test]
+    fn old_git_version_has_a_specific_discovery_error() {
+        assert_eq!(
+            old_git_version_message("git version 2.30.9.windows.1"),
+            Some("AgentMesh needs git 2.31 or newer (found git version 2.30.9.windows.1)".to_string())
+        );
+        assert_eq!(old_git_version_message("git version 2.31.0"), None);
+        assert_eq!(old_git_version_message("unexpected version"), None);
     }
 }
