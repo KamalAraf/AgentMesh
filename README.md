@@ -115,6 +115,7 @@ agentmesh role rm reviewer                  # lo toglie a tutti e cancella il fi
 - `@reviewer` in chat raggiunge tutti gli agenti con quel ruolo, tranne chi scrive. Il nome di un ruolo non può coincidere con l'id o l'alias di un agente, né con `all`, `user` o `system`.
 - Gli agenti usano `mesh_role`: vedono i ruoli, leggono regole e memoria, scelgono o tolgono il proprio ruolo (non quello degli altri) e aggiungono note alla memoria del proprio.
 - Per assegnare il ruolo all'avvio della CLI: `set AGENTMESH_ROLE=reviewer` in CMD, `$env:AGENTMESH_ROLE = "reviewer"` in PowerShell. Il bridge lo imposta appena la sessione ha un id; se il ruolo non esiste lo segnala e la sessione funziona lo stesso.
+- Un task può richiedere un ruolo: `agentmesh task new "Test del parser" --paths tests --role tester`. Lo prende solo chi ha quel ruolo, e chi lo ha viene avvisato alla creazione. Gli aiutanti di `task spawn` nascono con il ruolo del task. Se il ruolo viene cancellato, il vincolo cade.
 
 ## Il ciclo di un task
 
