@@ -5,9 +5,11 @@ use super::tasks::{get, record};
 use super::{ApiError, Res, Shared, State, Who, err, workers};
 use crate::merge::{self, Preview, Simulation, Step};
 use crate::model::{SYSTEM, USER};
-use crate::task::{self, APPROVED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
+use crate::task::{self, APPROVED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 
 pub(super) fn handle(shared: &Arc<Shared>, req: &Value) -> Res {
@@ -56,10 +58,37 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     } else if t.reviewer.is_none() {
         t.reviewer = Some(USER.into());
     }
-    let (state, verb) = if verdict == "approve" { (APPROVED, "approved") } else { (RUNNING, "needs changes") };
+    let busy = (verdict == "changes")
+        .then(|| {
+            st.tasks.values().find(|other| {
+                other.id != t.id
+                    && other.assignee.as_deref() == Some(&assignee)
+                    && LEASED.contains(&other.state.as_str())
+            })
+        })
+        .flatten()
+        .cloned();
+    let (state, verb) = if verdict == "approve" {
+        (APPROVED, "approved")
+    } else if busy.is_some() {
+        (WAITING_REVIEW, "needs changes")
+    } else {
+        (RUNNING, "needs changes")
+    };
     t.state = state.into();
     let text = format!("{} {verb} by {}: {note}", t.id, who.name());
     record(&mut st, shared, who.name(), "review", &t, vec![assignee.clone()], text)?;
+    if let Some(busy) = &busy {
+        st.append(shared, "system", SYSTEM, |e| {
+            e.room = Some(t.id.clone());
+            e.to = vec![assignee.clone()];
+            e.body = json!({"text": format!(
+                "{} needs changes from review: {note}. You already have {} ({}); address this review when free",
+                t.id, busy.id, busy.state
+            )});
+        })
+        .map_err(super::io_err)?;
+    }
     drop(st);
     // Changes requested from a headless agent: its worker restarts with the note in the prompt.
     let warnings: Vec<String> =
@@ -72,11 +101,14 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
 #[allow(clippy::large_enum_variant)]
 enum Slot {
     Ready(Task),
-    /// A resolve exists but is not approved yet.
-    Waiting(String),
+    /// A resolve exists but cannot replace the original yet.
+    Waiting {
+        resolve: String,
+        reason: String,
+    },
 }
 
-fn plan(st: &State) -> Result<Vec<(Task, Slot)>, ApiError> {
+fn plan(st: &State, root: &Path) -> Result<Vec<(Task, Slot)>, ApiError> {
     let approved: BTreeMap<u64, &Task> =
         st.tasks.iter().filter(|(_, t)| t.state == APPROVED && t.resolves.is_none()).map(|(n, t)| (*n, t)).collect();
     let deps = approved
@@ -84,19 +116,47 @@ fn plan(st: &State) -> Result<Vec<(Task, Slot)>, ApiError> {
         .map(|(n, t)| (*n, t.depends_on.iter().filter_map(|d| task::parse_task_id(d)).collect()))
         .collect();
     let order = merge::order(&deps).map_err(|m| err("bad_state", m))?;
-    Ok(order
+    let plan = order
         .into_iter()
-        .map(|n| {
+        .map(|n| -> Result<(Task, Slot), ApiError> {
             let t = approved[&n].clone();
             let resolve = st.tasks.values().find(|r| r.resolves.as_ref() == Some(&t.id) && !r.is_terminal());
             let slot = match resolve {
-                Some(r) if r.state == APPROVED => Slot::Ready(r.clone()),
-                Some(r) => Slot::Waiting(r.id.clone()),
+                Some(r) if r.state == APPROVED => {
+                    let original_branch = t.branch.as_deref().unwrap_or_default();
+                    let resolve_branch = r.branch.as_deref().unwrap_or_default();
+                    match is_ancestor(root, original_branch, resolve_branch) {
+                        Ok(true) => Slot::Ready(r.clone()),
+                        Ok(false) => Slot::Waiting {
+                            resolve: r.id.clone(),
+                            reason: format!(
+                                "{} is not an ancestor of {}; the resolve branch must contain the original task tip",
+                                original_branch, resolve_branch
+                            ),
+                        },
+                        Err(m) => return Err(git_err(m)),
+                    }
+                }
+                Some(r) => Slot::Waiting { resolve: r.id.clone(), reason: format!("{} is waiting for approval", r.id) },
                 None => Slot::Ready(t.clone()),
             };
-            (t, slot)
+            Ok((t, slot))
         })
-        .collect())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(plan)
+}
+
+fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+    let out = Command::new("git")
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("git merge-base --is-ancestor: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
 }
 
 fn merge_message(t: &Task) -> String {
@@ -121,7 +181,7 @@ fn preview(shared: &Shared) -> Res {
         st.persisted.preview = None;
         st.save_snapshot(&shared.repo);
         let base = st.persisted.base.clone().ok_or_else(|| err("no_base", "unknown base branch"))?;
-        (plan(&st)?, base)
+        (plan(&st, &root)?, base)
     };
     if plan.is_empty() {
         return Ok(json!({"clean": true, "steps": [], "message": "no approved task to merge"}));
@@ -129,32 +189,46 @@ fn preview(shared: &Shared) -> Res {
     merge::require_identity(&root).map_err(|m| err("no_identity", m))?;
     let base_commit = merge::rev_parse(&root, &base).map_err(git_err)?;
 
-    // Simulate up to the first task that is still waiting for its resolve.
-    let waiting = plan.iter().position(|(_, s)| matches!(s, Slot::Waiting(_)));
-    let ready: Vec<&Task> = plan[..waiting.unwrap_or(plan.len())]
+    let ready: Vec<(&Task, &Task)> = plan
         .iter()
-        .map(|(_, s)| match s {
-            Slot::Ready(t) => t,
-            Slot::Waiting(_) => unreachable!(),
+        .filter_map(|(original, slot)| match slot {
+            Slot::Ready(t) => Some((original, t)),
+            Slot::Waiting { .. } => None,
         })
         .collect();
+    let skipped: Vec<Value> = plan
+        .iter()
+        .filter_map(|(t, slot)| match slot {
+            Slot::Waiting { resolve, reason } => Some(json!({
+                "task": t.id,
+                "resolve": resolve,
+                "reason": reason,
+            })),
+            Slot::Ready(_) => None,
+        })
+        .collect();
+    if ready.is_empty() {
+        let first = &skipped[0];
+        return Ok(json!({
+            "clean": false,
+            "steps": [],
+            "waiting": {"task": first["task"], "resolve": first["resolve"]},
+            "skipped": skipped,
+            "message": format!("{} is waiting for its resolve: no approved task is ready to preview", first["task"]),
+        }));
+    }
     let steps: Vec<Step> = ready
         .iter()
-        .map(|t| Step { task: t.id.clone(), branch: t.branch.clone().unwrap_or_default(), message: merge_message(t) })
+        .map(|(_, t)| Step {
+            task: t.id.clone(),
+            branch: t.branch.clone().unwrap_or_default(),
+            message: merge_message(t),
+        })
         .collect();
     let ids: Vec<String> = steps.iter().map(|s| s.task.clone()).collect();
 
     match merge::simulate(&root, &base_commit, &steps).map_err(git_err)? {
         Simulation::Clean { head, heads } => {
-            if let Some(i) = waiting {
-                let (t, Slot::Waiting(r)) = &plan[i] else { unreachable!() };
-                return Ok(json!({
-                    "clean": false,
-                    "steps": ids,
-                    "waiting": {"task": t.id, "resolve": r},
-                    "message": format!("{} is waiting for the approval of {r}: no applicable preview", t.id),
-                }));
-            }
             merge::set_preview(&root, &head).map_err(git_err)?;
             let preview = Preview {
                 base,
@@ -165,15 +239,16 @@ fn preview(shared: &Shared) -> Res {
             let mut st = State::lock(shared);
             st.persisted.preview = Some(preview);
             st.save_snapshot(&shared.repo);
-            Ok(json!({"clean": true, "steps": ids, "head": head, "ref": merge::PREVIEW_REF}))
+            Ok(json!({"clean": true, "steps": ids, "skipped": skipped, "head": head, "ref": merge::PREVIEW_REF}))
         }
         Simulation::Conflict { index, parent, files } => {
-            let (original, _) = &plan[index];
+            let (original, _) = ready[index];
             let before = ids[..index].to_vec();
             let resolve = create_resolve(shared, original, &parent, &files)?;
             Ok(json!({
                 "clean": false,
                 "steps": before,
+                "skipped": skipped,
                 "conflict": {"task": original.id, "files": files, "resolve": resolve},
                 "message": format!(
                     "{} conflicts with the already merged tasks ({}) on: {}. Created {resolve} to resolve it",
@@ -189,7 +264,26 @@ fn preview(shared: &Shared) -> Res {
 /// Pins the last clean commit in `mesh/resolve-<task>` and creates the task that resolves the conflict.
 fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[String]) -> Result<String, ApiError> {
     let branch = format!("mesh/resolve-{}", original.id);
-    crate::repo::git(&shared.repo.root, &["branch", "-f", &branch, parent]).map_err(git_err)?;
+    if let Err(m) = crate::repo::git(&shared.repo.root, &["branch", "-f", &branch, parent]) {
+        let worktree =
+            crate::repo::git(&shared.repo.root, &["worktree", "list", "--porcelain"]).ok().and_then(|list| {
+                let mut current = None;
+                for line in list.lines() {
+                    if let Some(path) = line.strip_prefix("worktree ") {
+                        current = Some(path.to_string());
+                    } else if line == format!("branch refs/heads/{branch}") {
+                        return current;
+                    }
+                }
+                None
+            });
+        if let Some(path) = worktree {
+            return Err(git_err(format!(
+                "branch {branch} is checked out in worktree {path}; remove it with `git worktree remove \"{path}\"` (or run `git worktree prune` if it is stale), then retry"
+            )));
+        }
+        return Err(git_err(m));
+    }
     let mut st = State::lock(shared);
     let num = st.tasks.keys().next_back().copied().unwrap_or(0) + 1;
     let t = Task {
@@ -267,6 +361,7 @@ fn apply(shared: &Shared, req: &Value) -> Res {
     crate::repo::git(&root, &["merge", "--ff-only", merge::PREVIEW_REF]).map_err(git_err)?;
 
     let mut merged = Vec::new();
+    let mut skipped = Vec::new();
     {
         let mut st = State::lock(shared);
         for (id, _, _) in &p.steps {
@@ -277,10 +372,14 @@ fn apply(shared: &Shared, req: &Value) -> Res {
             merged.push(t.id.clone());
             if let Some(orig) = resolved {
                 let mut o = get(&st, &json!({"task": orig}))?;
-                o.state = MERGED.into();
-                let text = format!("{} merged into {} via {}", o.id, p.base, t.id);
-                record(&mut st, shared, USER, "merged", &o, vec![], text)?;
-                merged.push(o.id.clone());
+                if o.state == task::CANCELLED {
+                    skipped.push(format!("{} stayed cancelled when resolved by {}", o.id, t.id));
+                } else {
+                    o.state = MERGED.into();
+                    let text = format!("{} merged into {} via {}", o.id, p.base, t.id);
+                    record(&mut st, shared, USER, "merged", &o, vec![], text)?;
+                    merged.push(o.id.clone());
+                }
             }
         }
         st.persisted.preview = None;
@@ -288,6 +387,8 @@ fn apply(shared: &Shared, req: &Value) -> Res {
     }
     merge::delete_preview(&root);
     // Cleanup: only worktrees without uncommitted changes; branches stay.
-    let warnings: Vec<String> = merged.iter().filter_map(|id| task::remove_worktree(&shared.repo, id).err()).collect();
+    let mut warnings: Vec<String> =
+        merged.iter().filter_map(|id| task::remove_worktree(&shared.repo, id).err()).collect();
+    warnings.extend(skipped);
     Ok(json!({"merged": merged, "head": p.head, "warnings": warnings}))
 }
