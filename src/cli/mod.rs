@@ -24,7 +24,7 @@ Usage: agentmesh <command> [options]
   chat                                 open the chat on the running broker
   say <text> [--room R] [--reply msg-N] [--agent ID] [--ref R] [--json]
                                        post a message (@agent-id to mention)
-  inbox [agent-id] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
+  inbox [agent-id | --agent ID] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
                                        without agent: latest messages; with agent: its stream
   agents [--json]                      registered agents
   role list|add <n> [--desc T]|show [n]|set <agent> <n>|clear <agent>|note <n> <text>|rm <n> [--json]
@@ -59,6 +59,8 @@ Usage: agentmesh <command> [options]
   merge apply [--yes]                  apply the preview to the base branch (never push)
   version                              version
 
+Options: --name value or --name=value; unknown options are a usage error (exit 2).
+task cancel, task release --force, merge apply --yes and stop --force: only the user, from their terminal.
 There is one broker per git repository; only the MCP bridge of an already used project restarts it by itself.";
 
 /// Options that take a value.
@@ -83,27 +85,55 @@ const VALUE_FLAGS: &[&str] = &[
     "desc",
 ];
 
+/// Options each command accepts; `None` for an unknown command.
+fn flags_of(cmd: &str) -> Option<&'static [&'static str]> {
+    let flags: &[&str] = match cmd {
+        "start" => &["background", "json"],
+        "stop" => &["drain", "timeout", "force", "json"],
+        "status" | "agents" | "summary" => &["json"],
+        "say" => &["room", "reply", "agent", "ref", "json"],
+        "inbox" => &["agent", "peek", "wait", "limit", "room", "before", "hook", "json"],
+        "role" => &["desc", "json"],
+        "add" => &["provider", "json"],
+        "mcp" => &["agent", "provider", "repo"],
+        "instructions" => &["agent"],
+        "task" => &["paths", "depends", "done-when", "reviewer", "role", "agent", "force", "yes", "to", "note", "json"],
+        "review" => &["agent", "json"],
+        "merge" => &["yes", "json"],
+        "help" | "-h" | "--help" | "version" | "--version" | "-V" | "__broker" | "chat" | "setup" => &[],
+        _ => return None,
+    };
+    Some(flags)
+}
+
 struct Args {
     pos: Vec<String>,
     flags: HashMap<String, String>,
 }
 
 impl Args {
-    fn parse(raw: &[String]) -> Result<Args, String> {
+    /// Accepts `--flag value` and `--flag=value`; rejects options `cmd` does not know.
+    fn parse(cmd: &str, raw: &[String]) -> Result<Args, String> {
+        let allowed = flags_of(cmd).ok_or_else(|| format!("unknown command: '{cmd}'"))?;
         let mut pos = Vec::new();
         let mut flags = HashMap::new();
         let mut it = raw.iter();
         while let Some(a) = it.next() {
-            if let Some(name) = a.strip_prefix("--") {
-                if VALUE_FLAGS.contains(&name) {
-                    let v = it.next().ok_or_else(|| format!("--{name} requires a value"))?;
-                    flags.insert(name.to_string(), v.clone());
-                } else {
-                    flags.insert(name.to_string(), String::new());
-                }
-            } else {
+            let Some(f) = a.strip_prefix("--") else {
                 pos.push(a.clone());
+                continue;
+            };
+            let (name, inline) = f.split_once('=').map_or((f, None), |(n, v)| (n, Some(v)));
+            if !allowed.contains(&name) {
+                return Err(format!("{cmd}: unknown option --{name}"));
             }
+            let v = match (VALUE_FLAGS.contains(&name), inline) {
+                (true, Some(v)) => v.to_string(),
+                (true, None) => it.next().ok_or_else(|| format!("--{name} requires a value"))?.clone(),
+                (false, Some(_)) => return Err(format!("--{name} takes no value")),
+                (false, None) => String::new(),
+            };
+            flags.insert(name.to_string(), v);
         }
         Ok(Args { pos, flags })
     }
@@ -113,9 +143,22 @@ impl Args {
     fn get(&self, f: &str) -> Option<&str> {
         self.flags.get(f).map(String::as_str)
     }
-    fn num(&self, f: &str) -> Result<Option<u64>, String> {
-        self.get(f).map(|v| v.parse::<u64>().map_err(|_| format!("--{f}: invalid number '{v}'"))).transpose()
+    fn num(&self, f: &str) -> Result<Option<u64>, Fail> {
+        self.get(f)
+            .map(|v| v.parse::<u64>().map_err(|_| Fail::Usage(format!("--{f}: invalid number '{v}'"))))
+            .transpose()
     }
+}
+
+/// Guard rail, not security: an agent running the exe must not act as the user for these actions.
+fn user_only(what: &str) -> Result<(), Fail> {
+    use std::io::IsTerminal;
+    // AGENTMESH_ASSUME_TERMINAL: for the integration tests, whose stdin is never a console.
+    let terminal = std::io::stdin().is_terminal() || std::env::var_os("AGENTMESH_ASSUME_TERMINAL").is_some();
+    if std::env::var_os("AGENTMESH_AGENT").is_some() || !terminal {
+        return Err(Fail::Other(format!("{what}: only the user may run this, from their own terminal")));
+    }
+    Ok(())
 }
 
 enum Fail {
@@ -198,7 +241,7 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
 
 /// `/task`, `/review` and `/merge` commands from the chat: same syntax as the CLI, always as the user.
 pub(crate) fn chat_command(name: &str, line: &str, c: &mut Client) -> Result<(), String> {
-    let a = Args::parse(&split_words(line)?)?;
+    let a = Args::parse(name, &split_words(line)?)?;
     if a.get("agent").is_some() {
         return Err("in chat you act as the user: --agent is only used from the terminal".into());
     }
@@ -216,7 +259,7 @@ pub fn run() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::from(2);
     };
-    let result = Args::parse(&raw[1..]).map_err(Fail::Usage).and_then(|args| dispatch(&cmd, &args));
+    let result = Args::parse(&cmd, &raw[1..]).map_err(Fail::Usage).and_then(|args| dispatch(&cmd, &args));
     let Err(f) = result else { return ExitCode::SUCCESS };
     let (code, exit) = f.code();
     if raw.iter().any(|a| a == "--json") {

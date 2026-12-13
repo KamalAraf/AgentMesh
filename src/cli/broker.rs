@@ -1,6 +1,6 @@
 //! Broker lifecycle: start (also detached), stop and status.
 
-use super::{Args, Fail, user};
+use super::{Args, Fail, user, user_only};
 use crate::chat;
 use crate::client::{Client, ClientError, Ident};
 use crate::model;
@@ -92,6 +92,16 @@ fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
 }
 
 pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
+    if a.has("force") {
+        user_only("stop --force")?;
+    }
+    let timeout_s = match a.get("timeout") {
+        Some(t) => Some(
+            model::parse_duration_s(t)
+                .ok_or_else(|| Fail::Usage(format!("invalid --timeout: '{t}' (for example 90s, 10m, 1h)")))?,
+        ),
+        None => None,
+    };
     let mut c = match Client::connect(repo, &Ident::User) {
         Ok(c) => c,
         Err(ClientError::Offline) => {
@@ -103,13 +113,6 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
             return Ok(());
         }
         Err(e) => return Err(e.into()),
-    };
-    let timeout_s = match a.get("timeout") {
-        Some(t) => Some(
-            model::parse_duration_s(t)
-                .ok_or_else(|| Fail::Usage(format!("invalid --timeout: '{t}' (for example 90s, 10m, 1h)")))?,
-        ),
-        None => None,
     };
     if a.has("drain") {
         let running = c.call(json!({"op": "status"}))?["tasks_running"].clone();

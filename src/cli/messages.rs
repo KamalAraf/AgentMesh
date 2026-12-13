@@ -58,7 +58,7 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
 }
 
 pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
-    let agent = a.pos.first().map(String::as_str);
+    let agent = a.get("agent").or(a.pos.first().map(String::as_str));
     if a.has("hook") {
         // Without an id (CLI started outside AgentMesh) the hook does nothing: it must never disturb.
         return match crate::identity::explicit(agent).or_else(|| crate::identity::of_session(repo)) {
@@ -66,20 +66,20 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
             None => Ok(()),
         };
     }
+    let (limit, wait, before) = (a.num("limit")?, a.num("wait")?, a.num("before")?);
     let mut c = as_who(repo, agent)?;
-    let limit = a.num("limit")?;
     let mut req = json!({"op": "inbox", "peek": a.has("peek")});
     if let Some(l) = limit {
         req["limit"] = json!(l);
     }
-    if let Some(w) = a.num("wait")? {
+    if let Some(w) = wait {
         req["wait_s"] = json!(w);
     }
     if let Some(r) = a.get("room") {
         req["room"] = json!(r.trim_start_matches('#'));
     }
     let last = c.hello["last_seq"].as_u64().unwrap_or(0);
-    match (a.num("before")?, agent) {
+    match (before, agent) {
         (Some(b), _) => req["before_seq"] = json!(b),
         // Without an agent: the latest messages, as when opening the chat.
         (None, None) => {

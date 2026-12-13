@@ -34,7 +34,14 @@ impl TestRepo {
     }
 
     pub fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(EXE).args(args).current_dir(cwd).output().unwrap()
+        // As the user at a terminal, also when an agent runs the tests (user-only guard rail).
+        Command::new(EXE)
+            .args(args)
+            .current_dir(cwd)
+            .env("AGENTMESH_ASSUME_TERMINAL", "1")
+            .env_remove("AGENTMESH_AGENT")
+            .output()
+            .unwrap()
     }
 
     pub fn run(&self, args: &[&str]) -> Output {

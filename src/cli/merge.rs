@@ -1,6 +1,6 @@
 //! `review <task> approve|changes <note>` and `merge preview|apply`.
 
-use super::{Args, Fail, as_who, user};
+use super::{Args, Fail, as_who, user, user_only};
 use crate::client::{Client, ClientError};
 use crate::repo::Repo;
 use serde_json::{Value, json};
@@ -28,8 +28,11 @@ pub(super) fn merge_request(a: &Args) -> Result<Value, Fail> {
 
 /// `merge apply` without `--yes` shows what will be applied and asks for confirmation.
 pub(super) fn merge(repo: &Repo, a: &Args) -> Result<(), Fail> {
-    let mut c = user(repo)?;
     let mut req = merge_request(a)?;
+    if req["action"] == "apply" && a.has("yes") {
+        user_only("merge apply --yes")?;
+    }
+    let mut c = user(repo)?;
     let v = match c.call(req.clone()) {
         Err(ClientError::Api { code, message }) if code == "needs_confirmation" => {
             print!("{message} [y/N] ");
