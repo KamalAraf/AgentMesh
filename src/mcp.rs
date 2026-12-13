@@ -93,6 +93,7 @@ fn tools() -> Value {
                     "depends_on": {"type": "array", "items": {"type": "string"}, "description": "new: task da integrare prima di questo."},
                     "done_when": {"type": "string", "description": "new: criterio di completamento verificabile."},
                     "reviewer": {"type": "string", "description": "new: agente che farà la review (diverso dall'assegnatario)."},
+                    "role": {"type": "string", "description": "new: ruolo richiesto per prendere il task (deve esistere)."},
                     "reason": {"type": "string", "description": "block: perché ti fermi."},
                     "provider": {"type": "string", "description": "spawn: CLI dell'aiutante (claude, copilot, opencode); default la tua."},
                     "note": {"type": "string", "description": "spawn: a che punto è il lavoro e cosa resta da fare, per chi continua."}
@@ -440,6 +441,7 @@ impl Bridge {
                     "depends_on",
                     "done_when",
                     "reviewer",
+                    "role",
                     "reason",
                     "provider",
                     "note",
@@ -546,6 +548,7 @@ fn format_role(v: &Value, action: &str) -> String {
             }
             out
         }
+        "list" if v["roles"].as_array().is_none_or(|r| r.is_empty()) => "nessun ruolo".to_string(),
         "list" => v["roles"]
             .as_array()
             .into_iter()
@@ -631,5 +634,6 @@ mod tests {
             "# Reviewer\nCheck changes\n(troncato)"
         );
         assert_eq!(format_role(&json!({"text": ""}), "show"), "(nessun file)");
+        assert_eq!(format_role(&json!({"roles": []}), "list"), "nessun ruolo");
     }
 }

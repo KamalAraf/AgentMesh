@@ -4,7 +4,7 @@
 //! sotto lock si verifica che il task non sia cambiato e si registra l'evento. La mappa dei task
 //! cambia solo tramite eventi `task`, quindi replay e uso normale non possono divergere.
 
-use super::{ApiError, Res, Shared, State, Who, err, io_err, workers};
+use super::{ApiError, Res, Shared, State, Who, err, io_err, roles, workers};
 use crate::model::{SYSTEM, USER};
 use crate::task::{self, BLOCKED, CANCELLED, CLAIMED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
@@ -166,6 +166,12 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
     {
         return Err(err("unknown_agent", format!("reviewer '{r}' non registrato")));
     }
+    let role = req["role"].as_str().filter(|r| !r.is_empty()).map(String::from);
+    if let Some(r) = &role
+        && !roles::exists(shared, r)
+    {
+        return Err(err("unknown_role", format!("il ruolo '{r}' non esiste (crealo con `agentmesh role add {r}`)")));
+    }
     let num = st.tasks.keys().next_back().copied().unwrap_or(0) + 1;
     let t = Task {
         id: task::task_id(num),
@@ -177,13 +183,20 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
         created_by: who.name().into(),
         assignee: None,
         reviewer,
+        role,
         branch: None,
         fork_point: None,
         resolves: None,
         reason: None,
     };
-    let text = format!("{} creato: {} (file: {})", t.id, t.title, t.paths.join(", "));
-    record(&mut st, shared, who.name(), "new", &t, vec![], text)?;
+    let mut text = format!("{} creato: {} (file: {})", t.id, t.title, t.paths.join(", "));
+    // Chi ha il ruolo richiesto lo sa subito.
+    let mut to = vec![];
+    if let Some(r) = &t.role {
+        text += &format!(", per il ruolo [{r}]");
+        to = roles::holders(&st, r).into_iter().filter(|a| a != who.name()).collect();
+    }
+    record(&mut st, shared, who.name(), "new", &t, to, text)?;
     Ok(json!({"task": t}))
 }
 
@@ -242,6 +255,21 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             return Err(err(
                 "deps_open",
                 format!("{} dipende da task non ancora integrati: {}", t.id, open_deps.join(", ")),
+            ));
+        }
+        // Il vincolo cade se il ruolo è stato cancellato, per non bloccare il lavoro.
+        let mine = st.agents.get(&agent).and_then(|a| a.role.as_deref());
+        if let Some(r) = &t.role
+            && mine != Some(r.as_str())
+            && roles::exists(shared, r)
+        {
+            return Err(err(
+                "role_required",
+                format!(
+                    "{} richiede il ruolo [{r}] (tu: {}): prendilo con mesh_role set {r} (regole in .agentmesh/roles/{r}.md) oppure lascialo a chi lo ha",
+                    t.id,
+                    mine.unwrap_or("nessuno")
+                ),
             ));
         }
         if let Some(busy) =

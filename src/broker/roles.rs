@@ -60,7 +60,7 @@ fn target(shared: &Shared, who: &Who, req: &Value) -> Result<String, ApiError> {
     own.ok_or_else(|| err("no_role", "nessun ruolo indicato e chi chiama non ne ha uno"))
 }
 
-fn holders(st: &State, name: &str) -> Vec<String> {
+pub(super) fn holders(st: &State, name: &str) -> Vec<String> {
     st.roles().into_iter().filter(|(_, r)| r == name).map(|(a, _)| a).collect()
 }
 
@@ -212,7 +212,13 @@ fn set(shared: &Shared, who: &Who, req: &Value) -> Res {
     Ok(json!({"agent": agent, "role": role}))
 }
 
-fn record(st: &mut State, shared: &Shared, from: &str, agent: &str, role: Option<&str>) -> Result<(), ApiError> {
+pub(super) fn record(
+    st: &mut State,
+    shared: &Shared,
+    from: &str,
+    agent: &str,
+    role: Option<&str>,
+) -> Result<(), ApiError> {
     st.append(shared, "agent", from, |e| {
         e.room = Some(GENERAL.into());
         e.body = json!({"action": "role", "agent": agent, "role": role});
