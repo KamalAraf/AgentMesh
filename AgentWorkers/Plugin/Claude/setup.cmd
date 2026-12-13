@@ -1,6 +1,6 @@
 @echo off
-rem Installa AgentMesh solo per Claude Code: compila se serve, mette agentmesh nel PATH
-rem dell'utente e installa plugin, skill e server MCP. Si puo' rilanciare quando si vuole.
-rem Equivale a "setup.cmd claude" nella radice del progetto AgentMesh.
+rem Install AgentMesh for Claude Code only: build if needed, add agentmesh to the user's PATH,
+rem and install the plugin, skill, and MCP server. Safe to run again at any time.
+rem Equivalent to "setup.cmd claude" in the AgentMesh project root.
 call "%~dp0..\..\..\setup.cmd" claude
 exit /b %errorlevel%

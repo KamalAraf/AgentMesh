@@ -1,6 +1,6 @@
 @echo off
-rem Installa AgentMesh solo per OpenCode: compila se serve, mette agentmesh nel PATH
-rem dell'utente e installa plugin, skill e server MCP. Si puo' rilanciare quando si vuole.
-rem Equivale a "setup.cmd opencode" nella radice del progetto AgentMesh.
+rem Install AgentMesh for OpenCode only: build if needed, add agentmesh to the user's PATH,
+rem and install the plugin, skill, and MCP server. Safe to run again at any time.
+rem Equivalent to "setup.cmd opencode" in the AgentMesh project root.
 call "%~dp0..\..\..\setup.cmd" opencode
 exit /b %errorlevel%

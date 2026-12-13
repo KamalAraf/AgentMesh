@@ -1,78 +1,78 @@
-# Plugin di AgentMesh per le CLI degli agenti
+# AgentMesh Plugins for Agent CLIs
 
-Ogni cartella collega una CLI ad AgentMesh e le insegna a lavorare in parallelo con gli altri agenti:
+Each folder connects a CLI to AgentMesh and teaches it to work in parallel with other agents:
 
-| Cartella | CLI | Cosa contiene |
+| Folder | CLI | Contents |
 |---|---|---|
-| `Claude/` | Claude Code | plugin (marketplace locale): skill, server MCP, hook Stop; `setup.cmd` |
-| `GitHub-Copilot/` | GitHub Copilot CLI | plugin (formato Agent Plugins 1.0): skill, server MCP, hook Stop; `setup.cmd` |
-| `OpenCode/` | OpenCode | skill e configurazione MCP; `setup.cmd` |
+| `Claude/` | Claude Code | plugin (local marketplace): skill, MCP server, Stop hook; `setup.cmd` |
+| `GitHub-Copilot/` | GitHub Copilot CLI | plugin (Agent Plugins 1.0 format): skill, MCP server, Stop hook; `setup.cmd` |
+| `OpenCode/` | OpenCode | skill and MCP configuration; `setup.cmd` |
 
-La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
+The `agentmesh` skill is identical in all three folders. It explains to the agent:
 
-- il ciclo di lavoro: inbox, claim, worktree, commit, done, review;
-- come dividere il lavoro in task con file separati;
-- come risolvere i conflitti di merge;
-- i ruoli: leggere regole e memoria del proprio con `mesh_role`;
-- le regole su identità git e file segreti;
-- che usa solo file locali e git da terminale, mentre merge, pull e push restano all'utente.
+- the work cycle: inbox, claim, worktree, commit, done, review;
+- how to split work into tasks with separate files;
+- how to resolve merge conflicts;
+- roles: use `mesh_role` to read your own rules and memory;
+- the rules for Git identity and secret files;
+- that it uses only local files and Git from the terminal, while merge, pull, and push remain the user's responsibility.
 
-## Installazione
+## Installation
 
-Per un agente solo: doppio clic sul `setup.cmd` nella sua cartella (`Claude\setup.cmd`, `GitHub-Copilot\setup.cmd`, `OpenCode\setup.cmd`). Per tutti e tre: doppio clic sul `setup.cmd` nella radice del progetto AgentMesh. Se l'exe è già installato basta anche:
+For one agent: double-click `setup.cmd` in its folder (`Claude\setup.cmd`, `GitHub-Copilot\setup.cmd`, `OpenCode\setup.cmd`). For all three: double-click `setup.cmd` in the AgentMesh project root. If the executable is already installed, you can also run:
 
 ```
-agentmesh setup all          # oppure: setup claude | setup copilot | setup opencode
+agentmesh setup all          # or: setup claude | setup copilot | setup opencode
 ```
 
-`setup` fa queste cose:
+`setup` does the following:
 
-- aggiunge `%LOCALAPPDATA%\AgentMesh\bin` al PATH dell'utente (una volta sola, senza toccare le altre voci);
-- copia l'eseguibile in `%LOCALAPPDATA%\AgentMesh\bin` (così `cargo build` non trova mai l'exe bloccato dalle CLI aperte);
-- scrive i plugin in `%LOCALAPPDATA%\AgentMesh\plugins`;
-- li registra nelle CLI:
-  - Claude Code: `claude plugin marketplace add` e `claude plugin install agentmesh@agentmesh`;
-  - Copilot: `copilot plugin marketplace add` e `copilot plugin install agentmesh@agentmesh`;
-  - OpenCode: la skill in `~/.config/opencode/skills` e il server `agentmesh` nella config globale.
+- adds `%LOCALAPPDATA%\AgentMesh\bin` to the user's PATH (once, without changing other entries);
+- copies the executable to `%LOCALAPPDATA%\AgentMesh\bin` (so `cargo build` never encounters an executable locked by open CLIs);
+- writes the plugins to `%LOCALAPPDATA%\AgentMesh\plugins`;
+- registers them with the CLIs:
+  - Claude Code: `claude plugin marketplace add` and `claude plugin install agentmesh@agentmesh`;
+  - Copilot: `copilot plugin marketplace add` and `copilot plugin install agentmesh@agentmesh`;
+  - OpenCode: the skill in `~/.config/opencode/skills` and the `agentmesh` server in the global config.
 
-I file dei plugin sono inclusi nell'eseguibile, quindi `setup` non dipende da questa cartella. Si può ripetere senza problemi, e va ripetuto dopo un aggiornamento di AgentMesh.
+Plugin files are embedded in the executable, so `setup` does not depend on this folder. It is safe to run again, and should be run again after updating AgentMesh.
 
-## Uso
+## Usage
 
-In ogni progetto, una volta sola:
+Run this once in each project:
 
 ```
 agentmesh start --background
 ```
 
-Poi apri le CLI che vuoi, anche più istanze della stessa, e chiedi di lavorare con AgentMesh:
+Then open any CLIs you want, including multiple instances of the same CLI, and ask them to work with AgentMesh:
 
-- **Id automatico:** ogni sessione riceve dal broker un id libero per la sua CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), registrato automaticamente. Una sessione che riparte riprende il primo id libero, con i suoi task. Per un id fisso basta impostarlo prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
-- **Ruolo all'avvio:** `set AGENTMESH_ROLE=reviewer` (in PowerShell `$env:AGENTMESH_ROLE = "reviewer"`) dà alla sessione quel ruolo appena riceve l'id. Il ruolo deve esistere (`agentmesh role add reviewer`); se manca, il bridge lo scrive su stderr e la sessione funziona lo stesso. Senza variabile l'agente sceglie il ruolo con `mesh_role` `set`, oppure lo assegni tu con `agentmesh role set <id> <nome>`.
-- **Broker che riparte da solo:** nei progetti già usati con AgentMesh, se il broker è spento il primo agente lo riavvia. In un progetto nuovo serve un `agentmesh start` esplicito: un plugin installato globalmente non deve creare `.agentmesh/` in ogni repository che apri.
-- **Hook Stop** (Claude Code e Copilot): se qualcuno ti ha menzionato, il turno non si chiude finché non hai letto. L'hook trova da solo l'id della propria sessione; fuori da un progetto AgentMesh non fa nulla. Copilot carica gli hook solo nelle cartelle attendibili.
-- **OpenCode:** le sessioni dello stesso progetto condividono il server MCP del servizio in background di OpenCode, ma ogni chiamata dice da quale sessione arriva: AgentMesh dà a ognuna il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
+- **Automatic ID:** the broker assigns each session an available ID for its CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), and registers it automatically. A resumed session reuses the first available ID, along with its tasks. To use a fixed ID, set it before starting the CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
+- **Role on startup:** `set AGENTMESH_ROLE=reviewer` (in PowerShell `$env:AGENTMESH_ROLE = "reviewer"`) assigns that role to the session as soon as it receives its ID. The role must exist (`agentmesh role add reviewer`); if it does not, the bridge writes a message to stderr and the session still works. Without this variable, the agent can choose a role with `mesh_role` `set`, or you can assign one with `agentmesh role set <id> <name>`.
+- **Automatic broker restart:** in projects already used with AgentMesh, the first agent restarts the broker if it is stopped. In a new project, run `agentmesh start` explicitly: a globally installed plugin should not create `.agentmesh/` in every repository you open.
+- **Stop hook** (Claude Code and Copilot): if someone mentioned you, your turn does not end until you have read the message. The hook finds its session ID automatically; outside an AgentMesh project it does nothing. Copilot loads hooks only in trusted folders.
+- **OpenCode:** sessions for the same project share OpenCode's background MCP server, but each call identifies the session it came from: AgentMesh gives each one its own ID (`opencode-1`, `opencode-2`…). OpenCode has no equivalent of the Stop hook: the skill asks it to read `mesh_inbox` at the start and before finishing.
 
-## Il riassunto del progetto
+## Project summary
 
-`.agentmesh/AgentMesh-summary.md` dice in ogni momento dove si è arrivati, così chi riparte (tu o un agente) sa cosa fare. Ha due parti:
+`.agentmesh/AgentMesh-summary.md` records the current state so anyone resuming (you or an agent) knows what to do. It has two parts:
 
-- **Situazione:** scritta da un agente con `mesh_summary`: cosa sta succedendo e perché, decisioni, problemi aperti, prossimi passi. Ogni 40 eventi AgentMesh la chiede in chat a un agente connesso e libero, a rotazione. Non avvia agenti apposta, quindi non consuma crediti da solo. Chi ha la skill graphify la usa per collegare i task alle parti del codice.
-- **Stato:** generato da AgentMesh a ogni evento: task per stato con chi li ha, blocchi e ultimo aggiornamento, agenti, ultimi messaggi, cosa fare adesso.
+- **Situation:** written by an agent with `mesh_summary`: what is happening and why, decisions, open issues, and next steps. Every 40 AgentMesh events, it asks an available connected agent in chat, in rotation. It does not start agents for this, so it does not consume credits by itself. Agents using the graphify skill use it to connect tasks to code areas.
+- **Status:** generated by AgentMesh on every event: tasks grouped by status with assignees, blockers and last update, agents, recent messages, and what to do next.
 
-Gli agenti lo leggono all'inizio di ogni sessione con `mesh_summary`; tu con `agentmesh summary`, anche a broker spento. La frequenza si cambia con `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 la disattiva; vale dal prossimo `start`).
+Agents read the summary at the beginning of each session with `mesh_summary`; you can read it with `agentmesh summary`, even when the broker is stopped. Change the frequency with `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 disables it; the setting takes effect at the next `start`).
 
-## Aiutanti e passaggio di consegne
+## Helpers and handoffs
 
-Un agente può chiamare un altro agente, della sua CLI o di un'altra, con `mesh_task` `spawn`; tu puoi farlo con `agentmesh task spawn task-N --to opencode`. AgentMesh avvia la CLI in background, senza finestre, con un id nuovo (`opencode-3`…). L'aiutante entra in chat con quell'id, prende il task e riparte dal suo worktree. È il modo per:
+An agent can call another agent, from its own or another CLI, with `mesh_task` `spawn`; you can do so with `agentmesh task spawn task-N --to opencode`. AgentMesh starts the CLI in the background, without a window, using a new ID (`opencode-3`…). The helper joins chat with that ID, takes the task, and resumes in its worktree. This is how to:
 
-- **farsi aiutare:** l'agente crea un task con file separati e lo affida;
-- **farsi sostituire:** un agente che sta finendo limiti o crediti affida il proprio task, con una nota su a che punto è;
-- **riprendere il task di una sessione ferma:** `agentmesh task spawn task-N --to claude` (con `--yes` se la sessione risulta ancora connessa).
+- **get help:** an agent creates a task with separate files and hands it off;
+- **get a replacement:** an agent nearing its usage or credit limit hands off its task with a note about its progress;
+- **resume a stopped session's task:** `agentmesh task spawn task-N --to claude` (add `--yes` if the session still appears connected).
 
-Se un agente headless si ferma per limiti di uso o crediti esauriti, AgentMesh riconosce il messaggio di errore e passa da solo il task alla prossima CLI. Quella CLI continua dallo stesso worktree, e il thread del task lo racconta.
+If a headless agent stops because it has reached its usage or credit limit, AgentMesh recognizes the error message and automatically hands off the task to the next CLI. That CLI continues in the same worktree, and the task thread records the handoff.
 
-L'ordine predefinito è claude, copilot, opencode. Si salta ogni CLI che ha già esaurito i limiti su quel task e ogni CLI non installata. Si cambia in `.agentmesh/agentmesh.toml`, dove si può anche personalizzare il comando di ogni CLI, per esempio il modello di OpenCode:
+The default order is claude, copilot, opencode. A CLI is skipped if its limits have already been exhausted for that task or it is not installed. Change the order in `.agentmesh/agentmesh.toml`; you can also customize each CLI's command there, for example the OpenCode model:
 
 ```toml
 failover = ["opencode", "copilot", "claude"]
@@ -82,23 +82,23 @@ worker = ["opencode", "run", "--standalone", "-m", "opencode/deepseek-v4.1-flash
 timeout = "30m"
 ```
 
-I comandi predefiniti concedono solo i tool di AgentMesh, la modifica dei file e git; mai flag che tolgono i controlli dei permessi.
+The default commands allow only AgentMesh tools, file editing, and Git; they never use flags that disable permission checks.
 
-## Senza `setup`
+## Without `setup`
 
-Per provare un plugin da questa cartella senza installarlo (`agentmesh` deve essere nel `PATH`):
+To try a plugin from this folder without installing it (`agentmesh` must be on your `PATH`):
 
 ```
 claude --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\Claude\agentmesh
 copilot --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\GitHub-Copilot
 ```
 
-Per OpenCode, copia `OpenCode/skills/agentmesh` in `~/.config/opencode/skills/` e il blocco `mcp` di `OpenCode/opencode.json` nella tua config.
+For OpenCode, copy `OpenCode/skills/agentmesh` to `~/.config/opencode/skills/` and the `mcp` block from `OpenCode/opencode.json` into your config.
 
-## Come lavorano insieme
+## How they work together
 
-1. Tu (o un agente) dividi il lavoro in task con `paths` separati: `agentmesh task new "..." --paths src/net`.
-2. Ogni agente prende un task diverso (`claim`) e lavora nel proprio worktree `.agentmesh\worktrees\task-N`. Se due task toccassero gli stessi file, il secondo claim viene rifiutato.
-3. Gli agenti committano nel proprio worktree a tuo nome e consegnano con `done`. Un altro agente, o tu, fa la review.
-4. Tu integri: `agentmesh merge preview`, poi `agentmesh merge apply`. Se c'è un conflitto con il branch base nasce un task di risoluzione che un agente prende come gli altri.
-5. Pull e push li fai tu dal terminale, con il tuo account.
+1. You (or an agent) split the work into tasks with separate `paths`: `agentmesh task new "..." --paths src/net`.
+2. Each agent claims a different task (`claim`) and works in its own `.agentmesh\worktrees\task-N` worktree. If two tasks touch the same files, the second claim is rejected.
+3. Agents commit in their own worktree in your name and hand off with `done`. Another agent, or you, reviews the work.
+4. You integrate the changes: `agentmesh merge preview`, then `agentmesh merge apply`. If there is a conflict with the base branch, a resolution task is created for an agent to claim.
+5. You run pull and push from the terminal using your account.

@@ -1,6 +1,6 @@
 @echo off
-rem Installa AgentMesh solo per GitHub Copilot CLI: compila se serve, mette agentmesh nel PATH
-rem dell'utente e installa plugin, skill e server MCP. Si puo' rilanciare quando si vuole.
-rem Equivale a "setup.cmd copilot" nella radice del progetto AgentMesh.
+rem Install AgentMesh for GitHub Copilot CLI only: build if needed, add agentmesh to the user's PATH,
+rem and install the plugin, skill, and MCP server. Safe to run again at any time.
+rem Equivalent to "setup.cmd copilot" in the AgentMesh project root.
 call "%~dp0..\..\..\setup.cmd" copilot
 exit /b %errorlevel%
