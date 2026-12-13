@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agentmesh",
-  "description": "Collega GitHub Copilot CLI ad AgentMesh: chat condivisa con altri agenti, task in parallelo con worktree git, review e merge",
+  "description": "Connects GitHub Copilot CLI to AgentMesh: shared chat with other agents, parallel tasks with Git worktrees, reviews, and merges",
   "version": "0.1.0",
   "author": { "name": "KamalAraf" },
   "repository": "https://github.com/KamalAraf/AgentMesh",

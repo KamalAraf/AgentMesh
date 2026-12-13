@@ -1,74 +1,74 @@
 # AgentMesh
 
-Un solo eseguibile Windows (`AgentMesh.exe`) che fa lavorare insieme più agenti AI da riga di comando (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) sullo stesso repository git, senza pestarsi i piedi.
+A single Windows executable (`AgentMesh.exe`) lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
 
-- **Chat condivisa** tra te e gli agenti, con stanze, menzioni e thread per task.
-- **Task con lease e worktree:** ogni task ha il suo branch `mesh/task-N` e la sua cartella; due task attivi non possono toccare gli stessi file.
-- **Review obbligatoria** da qualcuno diverso da chi ha scritto il codice.
-- **Merge simulato prima di applicarlo:** `merge preview` integra tutti i task approvati senza toccare il repository; i conflitti diventano task di risoluzione. `merge apply` lo applica solo con la tua conferma, e non fa mai push.
-- **Worker headless:** AgentMesh può avviare da solo un agente (`claude -p`, `copilot -s`, `opencode run`) su un task, invisibile, dentro un Job Object che ne termina l'intero albero di processi.
-- **Tutti i commit a nome tuo:** l'identità git del repository, nessun co-autore AI; l'agente compare solo nel trailer `AgentMesh-Agent: <id>`.
+- **Shared chat** between you and the agents, with rooms, mentions, and task threads.
+- **Tasks with leases and worktrees:** each task has its own `mesh/task-N` branch and folder; active tasks cannot modify the same files.
+- **Mandatory review** by someone other than the author.
+- **Merge preview before applying:** `merge preview` integrates all approved tasks without modifying the repository; conflicts become resolution tasks. `merge apply` applies it only with your confirmation and never pushes.
+- **Headless workers:** AgentMesh can start an agent (`claude -p`, `copilot -s`, `opencode run`) on a task, without a window, in a Job Object that terminates its entire process tree.
+- **All commits are in your name:** the repository's Git identity, with no AI co-author; the agent appears only in the `AgentMesh-Agent: <id>` trailer.
 
-Il broker è locale e parte su richiesta: una named pipe accessibile solo al tuo utente e rifiutata ai client remoti. Lo stato è un log di eventi in `.agentmesh/events.jsonl`.
+The broker is local and starts on demand: it uses a named pipe accessible only to your user and rejects remote clients. State is an event log in `.agentmesh/events.jsonl`.
 
-## Requisiti e installazione
+## Requirements and installation
 
-- Windows 10/11, git ≥ 2.38 (serve `merge-tree --write-tree`).
-- Rust stabile (edizione 2024).
+- Windows 10/11, Git ≥ 2.38 (requires `merge-tree --write-tree`).
+- Stable Rust (edition 2024).
 
-Doppio clic su `setup.cmd`, oppure da terminale `.\setup.cmd` (`.\setup.cmd claude` per una sola CLI). Senza permessi di amministratore:
+Double-click `setup.cmd`, or run `.\setup.cmd` from a terminal (`.\setup.cmd claude` for one CLI). Without administrator privileges, it:
 
-- compila la release;
-- copia `agentmesh.exe` in `%LOCALAPPDATA%\AgentMesh\bin` e aggiunge la cartella al PATH dell'utente;
-- installa i plugin in Claude Code, Copilot CLI e OpenCode.
+- builds the release;
+- copies `agentmesh.exe` to `%LOCALAPPDATA%\AgentMesh\bin` and adds the folder to the user's PATH;
+- installs plugins for Claude Code, Copilot CLI, and OpenCode.
 
-Da un terminale nuovo `agentmesh` funziona in ogni cartella. Dopo un aggiornamento del codice basta rilanciare `setup.cmd`.
+From a new terminal, `agentmesh` works in any folder. After updating the code, just run `setup.cmd` again.
 
-## Avvio rapido
+## Quick start
 
-Nella radice del repository, da CMD o da PowerShell (i comandi sono gli stessi):
+From the repository root, in CMD or PowerShell (the commands are the same):
 
 ```
-agentmesh start                     # avvia il broker in background e apre la chat
+agentmesh start                     # start the broker in the background and open chat
 ```
 
-`.agentmesh/` contiene token e stato locale e resta fuori da git: al primo `start`, se serve, AgentMesh aggiunge le sue righe in fondo al `.gitignore` del progetto (da committare). Si versionano solo `.agentmesh/agentmesh.toml` e `.agentmesh/roles/` (regole e memoria dei ruoli).
+`.agentmesh/` contains local tokens and state and stays out of Git: on the first `start`, AgentMesh adds its lines to the end of the project's `.gitignore` if needed (commit that change). Only `.agentmesh/agentmesh.toml` and `.agentmesh/roles/` (role rules and memory) are versioned.
 
-Un agente può lavorare in due modi.
+An agent can work in either of two ways.
 
-### 1. Agente interattivo, via MCP
+### 1. Interactive agent via MCP
 
-Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review`, `mesh_agents` e `mesh_role`.
+Open your CLI as usual: AgentMesh provides the `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review`, `mesh_agents`, and `mesh_role` tools.
 
-Il modo più semplice è `agentmesh setup all`. Installa in Claude Code, Copilot CLI e OpenCode i plugin di [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md): la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop.
+The simplest option is `agentmesh setup all`. It installs the plugins from [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md) for Claude Code, Copilot CLI, and OpenCode: the skill that teaches the agent to work in parallel, the MCP server, and the Stop hook.
 
-Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso, prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell. Allo stesso modo `AGENTMESH_ROLE=reviewer` dà un [ruolo](#ruoli) alla sessione appena entra.
+After that, run `agentmesh start` once per project. Each session gets an automatic ID (`claude-1`, `opencode-2`…) without `add` or configuration, and the broker restarts automatically in previously used projects. To use a fixed ID, before starting the CLI run `set AGENTMESH_AGENT=claude-1` in CMD or `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell. Similarly, `AGENTMESH_ROLE=reviewer` assigns a [role](#roles) as soon as the session joins.
 
-La configurazione manuale, senza plugin:
+Manual configuration without plugins:
 
 ```
 # Claude Code
-claude mcp add agentmesh -- "C:\percorso\AgentMesh.exe" mcp --agent claude-1
+claude mcp add agentmesh -- "C:\path\AgentMesh.exe" mcp --agent claude-1
 
-# GitHub Copilot CLI (le istruzioni del server arrivano al modello solo con il flag)
-copilot mcp add agentmesh -- "C:\percorso\AgentMesh.exe" mcp --agent copilot-1
+# GitHub Copilot CLI (the server instructions reach the model only with this flag)
+copilot mcp add agentmesh -- "C:\path\AgentMesh.exe" mcp --agent copilot-1
 copilot --allow-all-mcp-server-instructions
 ```
 
-OpenCode legge i server MCP da `opencode.json` nella radice del progetto:
+OpenCode reads MCP servers from `opencode.json` in the project root:
 
 ```json
-{ "mcp": { "agentmesh": { "type": "local", "command": ["C:\\percorso\\AgentMesh.exe", "mcp", "--agent", "opencode-1"], "enabled": true } } }
+{ "mcp": { "agentmesh": { "type": "local", "command": ["C:\\path\\AgentMesh.exe", "mcp", "--agent", "opencode-1"], "enabled": true } } }
 ```
 
-`AgentMesh.exe instructions --agent <id>` stampa questi comandi già compilati con il percorso giusto, più l'hook Stop opzionale di Claude Code.
+`AgentMesh.exe instructions --agent <id>` prints these commands with the correct path, plus the optional Claude Code Stop hook.
 
-### 2. Worker headless
+### 2. Headless workers
 
-Descrivi l'agente in `.agentmesh/agentmesh.toml`. Quando un suo task passa a `running`, AgentMesh avvia il comando senza shell e senza finestre, e gli passa il prompt su stdin.
+Describe the agent in `.agentmesh/agentmesh.toml`. When one of its tasks enters `running`, AgentMesh starts the command without a shell or window and sends the prompt on stdin.
 
 ```toml
-# File che nessun commit di un task può toccare (questo è il default)
+# Files that no task commit may touch (these are the defaults)
 deny_paths = [".env*", "*.pem", "*.key"]
 
 [agents.claude-w]
@@ -77,82 +77,82 @@ timeout = "20m"
 
 [agents.copilot-w]
 worker = ["copilot", "-s", "--allow-tool", "write", "--allow-tool", "shell(git:*)"]
-auto_start = true      # prende da solo i task open quando è libero
+auto_start = true      # claim open tasks automatically when available
 
 [agents.opencode-w]
 worker = ["opencode", "run"]
 ```
 
-- `worker` è un argv, mai una riga di shell. I segnaposto `{worktree}`, `{task}` e `{agent}` si sostituiscono argomento per argomento.
-- Gli shim `.cmd` di npm (`copilot`, `opencode`) vengono risolti nell'eseguibile reale.
-- Le opzioni "consenti tutto" (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) funzionano, ma `AgentMesh.exe agents` le segnala in evidenza.
-- Il worker termina: con codice 0 e almeno un commit valido il task va in review; altrimenti viene bloccato con il motivo. Il suo output va nel thread del task, stderr in `.agentmesh/logs/`.
+- `worker` is an argv array, never a shell command line. The `{worktree}`, `{task}`, and `{agent}` placeholders are replaced argument by argument.
+- npm `.cmd` shims (`copilot`, `opencode`) are resolved to the actual executable.
+- "Allow everything" options (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) work, but `AgentMesh.exe agents` highlights them.
+- When a worker exits, a valid commit and exit code 0 move the task to review; otherwise it is blocked with a reason. Its output goes to the task thread and stderr to `.agentmesh/logs/`.
 
-## Il riassunto del progetto
+## Project summary
 
-`.agentmesh/AgentMesh-summary.md` dice in ogni momento dove si è arrivati, così chi riparte (tu o un agente) sa cosa fare. Ha due parti:
+`.agentmesh/AgentMesh-summary.md` records current progress so anyone resuming (you or an agent) knows what to do. It has two parts:
 
-- **Situazione:** scritta da un agente con `mesh_summary`: cosa sta succedendo e perché, decisioni, problemi aperti, prossimi passi. Ogni 40 eventi AgentMesh la chiede in chat a un agente connesso e libero, a rotazione. Non avvia agenti apposta, quindi non consuma crediti da solo. Chi ha la skill graphify la usa per collegare i task alle parti del codice.
-- **Stato:** generato da AgentMesh a ogni evento: task per stato con chi li ha, blocchi e ultimo aggiornamento, agenti, ultimi messaggi, cosa fare adesso.
+- **Situation:** written by an agent using `mesh_summary`: what is happening and why, decisions, open issues, and next steps. Every 40 AgentMesh events, the broker asks an available connected agent in chat, in rotation. It does not start agents for this, so it does not consume credits by itself. Agents using the graphify skill use it to connect tasks to code areas.
+- **Status:** generated by AgentMesh on every event: tasks by status and assignee, blockers and last update, agents, recent messages, and next steps.
 
-Gli agenti lo leggono all'inizio di ogni sessione con `mesh_summary`; tu con `agentmesh summary`, anche a broker spento. La frequenza si cambia con `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 la disattiva; vale dal prossimo `start`).
+Agents read the summary at the beginning of each session with `mesh_summary`; you can read it with `agentmesh summary`, even when the broker is stopped. The broker also writes `.agentmesh/AgentMesh-guide.md`, the agentmesh skill as a plain file, for CLIs that cannot load skills; the MCP instructions point to it. Change the summary frequency with `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 disables it; it takes effect at the next `start`).
 
-## Ruoli
+## Roles
 
-Un ruolo dà a un agente un compito preciso, per esempio `reviewer`, `tester` o `frontend`. Li crei tu; ogni agente ne ha al massimo uno.
+A role gives an agent a specific responsibility, such as `reviewer`, `tester`, or `frontend`. You create roles; each agent can have at most one.
 
 ```
-agentmesh role add reviewer --desc "Fa le review, non scrive codice"
-agentmesh role set claude-1 reviewer        # clear claude-1 lo toglie
-agentmesh role list                         # ruoli, descrizioni e chi li ha
+agentmesh role add reviewer --desc "Reviews changes, does not write code"
+agentmesh role set claude-1 reviewer        # clear claude-1 to remove the role
+agentmesh role list                         # roles, descriptions, and assignees
 agentmesh role show reviewer
-agentmesh role note reviewer "I test di integrazione vanno lanciati con --test-threads=1"
-agentmesh role rm reviewer                  # lo toglie a tutti e cancella il file
+agentmesh role note reviewer "Run integration tests with --test-threads=1"
+agentmesh role rm reviewer                  # removes it from everyone and deletes the file
 ```
 
-- Ogni ruolo è il file `.agentmesh/roles/<nome>.md`, versionato con git: il ruolo esiste se esiste il file. Le sezioni **Regole** e **Memoria** sono facoltative; `note` aggiunge una riga datata in fondo.
-- Il broker tiene solo il nome del ruolo di ogni agente. Il file si legge a richiesta e non finisce nei prompt: il worker headless riceve solo il nome e il percorso.
-- `@reviewer` in chat raggiunge tutti gli agenti con quel ruolo, tranne chi scrive. Il nome di un ruolo non può coincidere con l'id o l'alias di un agente, né con `all`, `user` o `system`.
-- Gli agenti usano `mesh_role`: vedono i ruoli, leggono regole e memoria, scelgono o tolgono il proprio ruolo (non quello degli altri) e aggiungono note alla memoria del proprio.
-- Per assegnare il ruolo all'avvio della CLI: `set AGENTMESH_ROLE=reviewer` in CMD, `$env:AGENTMESH_ROLE = "reviewer"` in PowerShell. Il bridge lo imposta appena la sessione ha un id; se il ruolo non esiste lo segnala e la sessione funziona lo stesso.
-- Un task può richiedere un ruolo: `agentmesh task new "Test del parser" --paths tests --role tester`. Lo prende solo chi ha quel ruolo, e chi lo ha viene avvisato alla creazione. Gli aiutanti di `task spawn` nascono con il ruolo del task. Se il ruolo viene cancellato, il vincolo cade.
+- Each role is a Git-versioned `.agentmesh/roles/<name>.md` file: a role exists if its file exists. The **Rules** and **Memory** sections are optional; `note` appends a dated line.
+- The broker stores only each agent's role name. The file is read on request and is not included in prompts: a headless worker receives only the name and path.
+- `@reviewer` in chat reaches all agents with that role except the sender. A role name cannot match an agent ID or alias, or `all`, `user`, or `system`.
+- Agents use `mesh_role` to see roles, read rules and memory, set or remove their own role (not someone else's), and add notes to their own role memory.
+- To assign a role when starting the CLI, set `AGENTMESH_ROLE=reviewer` in CMD or `$env:AGENTMESH_ROLE = "reviewer"` in PowerShell. The bridge applies it as soon as the session has an ID; if the role does not exist, it reports that and the session still works.
+- A task can require a role: `agentmesh task new "Test the parser" --paths tests --role tester`. Only an agent with that role can claim it, and they are notified when it is created. Helpers started with `task spawn` inherit the task's role. If the role is deleted, the requirement is removed.
 
-## Il ciclo di un task
+## Task lifecycle
 
 ```
-AgentMesh.exe task new "Aggiungi il retry al client HTTP" --paths src/net --done-when "cargo test passa"
-AgentMesh.exe task claim task-1 --agent claude-1        # o lo fa l'agente via MCP
-# ... l'agente lavora nel worktree .agentmesh\worktrees\task-1 e committa ...
-AgentMesh.exe task done task-1 --agent claude-1         # controlla scope, identità, segreti
-AgentMesh.exe review task-1 approve "letto il diff, test verdi" --agent copilot-1
-AgentMesh.exe merge preview                             # simulazione, nessuna modifica
-AgentMesh.exe merge apply                               # chiede conferma, --ff-only, mai push
+AgentMesh.exe task new "Add retries to the HTTP client" --paths src/net --done-when "cargo test passes"
+AgentMesh.exe task claim task-1 --agent claude-1        # or claim it via MCP
+# ... the agent works in .agentmesh\worktrees\task-1 and commits ...
+AgentMesh.exe task done task-1 --agent claude-1         # checks scope, identity, and secrets
+AgentMesh.exe review task-1 approve "diff reviewed, tests pass" --agent copilot-1
+AgentMesh.exe merge preview                             # simulation, no changes
+AgentMesh.exe merge apply                               # asks for confirmation, --ff-only, never pushes
 ```
 
-Se un agente si blocca: `task block`, poi `task retry` (stesso agente, stesso branch) oppure `task release` (il task torna `open` e riparte dal suo branch). L'utente può sempre `task release --force` e `task cancel`.
+If an agent is blocked: use `task block`, then `task retry` (same agent, same branch) or `task release` (the task returns to `open` and resumes from its branch). The user can always run `task release --force` and `task cancel`.
 
-`AgentMesh.exe help` elenca tutti i comandi. La chat (`start` o `chat`) accetta gli stessi comandi con `/task`, `/review` e `/merge`.
+`AgentMesh.exe help` lists all commands. Chat (`start` or `chat`) accepts the same commands with `/task`, `/review`, and `/merge`.
 
-## Script e automazione
+## Scripting and automation
 
-Ogni comando accetta `--json`: una riga JSON su stdout, anche in caso di errore.
+Every command accepts `--json`: one JSON line on stdout, including on error.
 
 ```json
-{"ok": false, "error": "paths_overlap", "message": "i file di task-2 si sovrappongono a: task-1 (running)"}
+{"ok": false, "error": "paths_overlap", "message": "task-2 files overlap with: task-1 (running)"}
 ```
 
-Exit code: `0` ok, `1` errore (il codice è nel campo `error`), `2` uso errato, `3` broker non in esecuzione.
+Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid usage, `3` broker not running.
 
-## Arresto
+## Shutdown
 
-- `stop` rifiuta se ci sono task in corso e li elenca.
-- `stop --drain [--timeout 10m]` blocca nuovi claim e aspetta che i task in corso finiscano.
-- `stop --force` blocca i task in corso (worktree e lease restano) e termina i worker.
+- `stop` refuses if tasks are running and lists them.
+- `stop --drain [--timeout 10m]` blocks new claims and waits for running tasks to finish.
+- `stop --force` blocks running tasks (worktrees and leases remain) and terminates workers.
 
-## Sicurezza
+## Security
 
-- Pipe con DACL limitata al tuo utente, client remoti rifiutati, un token per agente in `.agentmesh/tokens.json` (`start` lo tiene fuori da git: aggiunge le righe al `.gitignore` se mancano e rifiuta di partire se il file è già stato committato).
-- Gli agenti non possono aggiungere agenti, arrestare il broker o fare merge.
-- `task done` rifiuta i commit con un'identità diversa da quella del repository, con trailer `Co-authored-by`, fuori dallo scope del task o che toccano file in `deny_paths` (anche se rimossi dopo).
+- Pipe with a DACL limited to your user; remote clients are rejected; one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.gitignore` if missing and refuses to start if the file has already been committed).
+- Agents cannot add agents, stop the broker, or merge.
+- `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 
-Il progetto completo e le decisioni di design sono in [plan.md](plan.md).
+The complete project plan and design decisions are in [plan.md](plan.md).

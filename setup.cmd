@@ -1,9 +1,9 @@
 @echo off
-rem Installa AgentMesh per l'utente corrente, senza permessi di amministratore:
-rem compila la release (se c'e' Rust), copia l'eseguibile in %LOCALAPPDATA%\AgentMesh\bin,
-rem lo aggiunge al PATH e installa i plugin nelle CLI.
-rem Uso: setup.cmd            tutte le CLI (Claude Code, Copilot CLI, OpenCode)
-rem      setup.cmd claude     solo una: claude, copilot oppure opencode
+rem Install AgentMesh for the current user, without administrator privileges:
+rem build the release (if Rust is installed), copy the executable to %LOCALAPPDATA%\AgentMesh\bin,
+rem add it to PATH, and install the CLI plugins.
+rem Usage: setup.cmd            all CLIs (Claude Code, Copilot CLI, OpenCode)
+rem        setup.cmd claude     one CLI only: claude, copilot, or opencode
 setlocal
 cd /d "%~dp0"
 set "TARGET=%~1"
@@ -12,24 +12,24 @@ set "EXE=%~dp0target\release\agentmesh.exe"
 
 where cargo >nul 2>nul
 if not errorlevel 1 (
-    echo Compilo AgentMesh...
+    echo Building AgentMesh...
     cargo build --release
     if errorlevel 1 goto :fail
 )
 if not exist "%EXE%" (
-    echo agentmesh.exe non trovato: installa Rust da https://rustup.rs e ripeti.
+    echo agentmesh.exe not found: install Rust from https://rustup.rs and try again.
     goto :fail
 )
 
 "%EXE%" setup %TARGET%
 if errorlevel 1 goto :fail
 echo.
-echo Fatto. Apri un nuovo terminale e, in ogni progetto, avvia una volta: agentmesh start
+echo Done. Open a new terminal and run this once in each project: agentmesh start
 pause
 exit /b 0
 
 :fail
 echo.
-echo Installazione non completata: leggi il messaggio sopra.
+echo Installation did not complete: read the message above.
 pause
 exit /b 1
