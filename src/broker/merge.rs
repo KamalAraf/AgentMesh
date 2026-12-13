@@ -16,13 +16,79 @@ pub(super) fn handle(shared: &Arc<Shared>, req: &Value) -> Res {
     let res = match req["action"].as_str().unwrap_or("") {
         "preview" => preview(shared),
         "apply" => apply(shared, req),
-        other => Err(err("bad_request", format!("unknown action: '{other}' (preview or apply)"))),
+        "drop" => drop_resolve(shared, req),
+        other => Err(err("bad_request", format!("unknown action: '{other}' (preview, apply or drop)"))),
     };
     // A preview creates resolve tasks, an apply unblocks dependencies: work for the auto_start workers.
     if res.is_ok() {
         workers::auto_claim(shared);
     }
     res
+}
+
+fn drop_resolve(shared: &Shared, req: &Value) -> Res {
+    let (resolve, original, branch) = {
+        let mut st = State::lock(shared);
+        let mut resolve = get(&st, req)?;
+        let Some(original_id) = resolve.resolves.clone() else {
+            return Err(err("bad_request", format!("{} is not a resolve task", resolve.id)));
+        };
+        if resolve.is_terminal() {
+            return Err(err("bad_state", format!("{} is already {}", resolve.id, resolve.state)));
+        }
+        let original = get(&st, &json!({"task": original_id}))?;
+        workers::terminate(&st, &resolve.id).map_err(|m| err("worker_alive", m))?;
+
+        resolve.state = task::CANCELLED.into();
+        let to: Vec<String> = resolve.assignee.iter().cloned().collect();
+        record(&mut st, shared, USER, "cancel", &resolve, to, format!("{} dropped by the user", resolve.id))?;
+        let notify: Vec<String> = original.assignee.iter().cloned().collect();
+        st.append(shared, "system", SYSTEM, |e| {
+            e.room = Some(original.id.clone());
+            e.to = notify;
+            e.body = json!({"text": format!(
+                "{} was dropped by the user; {} can be previewed again with `agentmesh merge preview`",
+                resolve.id, original.id
+            )});
+        })
+        .map_err(super::io_err)?;
+
+        st.persisted.preview = None;
+        st.save_snapshot(&shared.repo);
+        let branch = format!("mesh/resolve-{}", original.id);
+        (resolve.clone(), original, branch)
+    };
+
+    let root = &shared.repo.root;
+    merge::delete_preview(root);
+    let mut warnings = Vec::new();
+    if let Some(path) = worktree_of(root, &branch) {
+        warnings.push(format!("kept {branch}: it is checked out in worktree {path}"));
+    } else {
+        let exists = crate::repo::git(root, &["branch", "--list", &branch]).map_err(git_err)?;
+        if !exists.is_empty() {
+            crate::repo::git(root, &["branch", "-D", &branch]).map_err(git_err)?;
+        }
+    }
+    Ok(json!({
+        "task": resolve,
+        "message": format!("dropped {}; {} is available to preview again", resolve.id, original.id),
+        "warnings": warnings,
+    }))
+}
+
+/// The worktree where `branch` is checked out, if any.
+fn worktree_of(root: &std::path::Path, branch: &str) -> Option<String> {
+    let list = crate::repo::git(root, &["worktree", "list", "--porcelain"]).ok()?;
+    let mut current = None;
+    for line in list.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            current = Some(path.to_string());
+        } else if line == format!("branch refs/heads/{branch}") {
+            return current;
+        }
+    }
+    None
 }
 
 fn git_err(m: String) -> ApiError {
@@ -265,19 +331,7 @@ fn preview(shared: &Shared) -> Res {
 fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[String]) -> Result<String, ApiError> {
     let branch = format!("mesh/resolve-{}", original.id);
     if let Err(m) = crate::repo::git(&shared.repo.root, &["branch", "-f", &branch, parent]) {
-        let worktree =
-            crate::repo::git(&shared.repo.root, &["worktree", "list", "--porcelain"]).ok().and_then(|list| {
-                let mut current = None;
-                for line in list.lines() {
-                    if let Some(path) = line.strip_prefix("worktree ") {
-                        current = Some(path.to_string());
-                    } else if line == format!("branch refs/heads/{branch}") {
-                        return current;
-                    }
-                }
-                None
-            });
-        if let Some(path) = worktree {
+        if let Some(path) = worktree_of(&shared.repo.root, &branch) {
             return Err(git_err(format!(
                 "branch {branch} is checked out in worktree {path}; remove it with `git worktree remove \"{path}\"` (or run `git worktree prune` if it is stale), then retry"
             )));
