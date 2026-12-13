@@ -143,13 +143,16 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
             "worker" if w["auto_start"] == Value::Bool(true) => "worker auto",
             m => m,
         };
+        let id = x["id"].as_str().unwrap_or("");
+        let role = x["role"].as_str().map(|r| format!(" [{r}]")).unwrap_or_default();
         println!(
-            "{:<14} {:<10} {:<8} {:<12} cursore {}",
-            x["id"].as_str().unwrap_or(""),
+            "{:<14} {:<10} {:<8} {:<12} cursore {}{}",
+            id,
             x["provider"].as_str().unwrap_or(""),
             if x["online"] == Value::Bool(true) { "online" } else { "offline" },
             mode,
-            x["cursor"]
+            x["cursor"],
+            role
         );
         let allow_all: Vec<&str> = w["allow_all"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !allow_all.is_empty() {

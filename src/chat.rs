@@ -4,6 +4,7 @@ use crate::client::{Client, ClientError, Ident};
 use crate::repo::Repo;
 use crate::win;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{self, BufRead};
 
 /// `color` = output su console: colori ANSI e simboli Unicode. Fuori dalla console (pipe,
@@ -53,6 +54,7 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
                 .unwrap_or_default();
             let mark =
                 if e["to_me"] == Value::Bool(true) { style.warn(style.sym("● ", "[@me] ")) } else { String::new() };
+            let sender = e["from_role"].as_str().map(|r| format!("[{r}] {from}")).unwrap_or_else(|| from.to_string());
             let suppressed = e["body"]["suppressed_to"]
                 .as_array()
                 .filter(|a| !a.is_empty())
@@ -63,7 +65,7 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
                 style.dim(&time),
                 mark,
                 style.dim(&room),
-                style.bold(from),
+                style.bold(&sender),
                 arrow,
                 text,
                 reply,
@@ -84,6 +86,10 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
                 "added" => format!("registrato ({})", e["body"]["provider"].as_str().unwrap_or("")),
                 "connected" => "connesso".to_string(),
                 "disconnected" => "disconnesso".to_string(),
+                "role" => match e["body"]["role"].as_str() {
+                    Some(role) => format!("ha assunto il ruolo [{role}]"),
+                    None => "non ha più un ruolo".to_string(),
+                },
                 other => other.to_string(),
             };
             format!("{} {} {agent} {what}", style.dim(&time), style.accent("*"))
@@ -158,14 +164,59 @@ fn print_agents(c: &mut Client) -> Result<(), ClientError> {
         println!("nessun agente registrato (agentmesh add <id> --provider <p>)");
     }
     for a in list {
+        let id = a["id"].as_str().unwrap_or("");
+        let role = a["role"].as_str().map(|r| format!(" [{r}]")).unwrap_or_default();
         println!(
-            "  {:<14} {:<10} {}",
-            a["id"].as_str().unwrap_or(""),
+            "  {:<14} {:<10} {}{}",
+            id,
             a["provider"].as_str().unwrap_or(""),
-            if a["online"] == Value::Bool(true) { "online" } else { "offline" }
+            if a["online"] == Value::Bool(true) { "online" } else { "offline" },
+            role
         );
     }
     Ok(())
+}
+
+fn agent_roles(c: &mut Client) -> HashMap<String, String> {
+    let Ok(agents) = c.call(json!({"op": "agents"})) else {
+        return HashMap::new();
+    };
+    agents["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["role"].as_str()?.to_string())))
+        .collect()
+}
+
+fn annotate_message_role(message: &mut Value, roles: &HashMap<String, String>) {
+    if let Some(role) = message["from"].as_str().and_then(|id| roles.get(id)) {
+        message["from_role"] = json!(role);
+    } else if let Some(object) = message.as_object_mut() {
+        object.remove("from_role");
+    }
+}
+
+fn annotate_history_roles(messages: &mut [Value], roles: &HashMap<String, String>) {
+    for message in messages.iter_mut().filter(|m| m["kind"] == "chat") {
+        annotate_message_role(message, roles);
+    }
+}
+
+fn annotate_stream_roles(messages: &mut [Value], roles: &mut HashMap<String, String>) {
+    for message in messages {
+        if message["kind"] == "agent" && message["body"]["action"] == "role" {
+            if let Some(agent) = message["body"]["agent"].as_str() {
+                if let Some(role) = message["body"]["role"].as_str() {
+                    roles.insert(agent.to_string(), role.to_string());
+                } else {
+                    roles.remove(agent);
+                }
+            }
+        } else if message["kind"] == "chat" {
+            annotate_message_role(message, roles);
+        }
+    }
 }
 
 const HELP: &str = "Scrivi e premi Invio per pubblicare in #general; @agent-id per menzionare.\n\
@@ -183,7 +234,11 @@ pub fn run(repo: &Repo) -> Result<(), String> {
 
     println!("{}", style.bold(&format!("AgentMesh · {}", repo.root.display())));
     println!("{}", style.dim("/help per i comandi, /quit per uscire"));
-    let hist = send.call(json!({"op": "inbox", "before_seq": last + 1, "limit": 20})).map_err(|e| e.to_string())?;
+    let mut hist = send.call(json!({"op": "inbox", "before_seq": last + 1, "limit": 20})).map_err(|e| e.to_string())?;
+    let roles = agent_roles(&mut send);
+    if let Some(messages) = hist["messages"].as_array_mut() {
+        annotate_history_roles(messages, &roles);
+    }
     for m in hist["messages"].as_array().into_iter().flatten() {
         if let Some(l) = render(m, &style) {
             println!("{l}");
@@ -193,9 +248,13 @@ pub fn run(repo: &Repo) -> Result<(), String> {
     let recv_style = Style { color: style.color };
     std::thread::spawn(move || {
         let mut after = last;
+        let mut roles = agent_roles(&mut recv);
         loop {
             match recv.call(json!({"op": "inbox", "after_seq": after, "wait_s": 60, "limit": 200})) {
-                Ok(v) => {
+                Ok(mut v) => {
+                    if let Some(messages) = v["messages"].as_array_mut() {
+                        annotate_stream_roles(messages, &mut roles);
+                    }
                     for m in v["messages"].as_array().into_iter().flatten() {
                         if let Some(l) = render(m, &recv_style) {
                             println!("{l}");
@@ -283,4 +342,36 @@ pub fn status_line(v: &Value) -> String {
         v["tasks_running"].as_array().map_or(0, Vec::len),
         v["uptime_s"]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_role_tags_on_chat_and_agent_events() {
+        let style = Style { color: false };
+        let message = json!({"kind": "chat", "from": "claude-1", "from_role": "reviewer", "body": {"text": "ciao"}});
+        assert!(render(&message, &style).unwrap().contains("[reviewer] claude-1: ciao"));
+
+        let event = json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": "reviewer"}});
+        assert!(render(&event, &style).unwrap().contains("claude-1 ha assunto il ruolo [reviewer]"));
+    }
+
+    #[test]
+    fn stream_role_events_update_chat_annotations() {
+        let mut roles = HashMap::new();
+        let mut messages = vec![
+            json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": "reviewer"}}),
+            json!({"kind": "chat", "from": "claude-1", "body": {"text": "ciao"}}),
+            json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": null}}),
+            json!({"kind": "chat", "from": "claude-1", "body": {"text": "ancora ciao"}}),
+        ];
+
+        annotate_stream_roles(&mut messages, &mut roles);
+
+        assert_eq!(messages[1]["from_role"], "reviewer");
+        assert!(messages[3].get("from_role").is_none());
+        assert!(!roles.contains_key("claude-1"));
+    }
 }

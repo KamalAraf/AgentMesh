@@ -36,7 +36,9 @@ quelle degli altri agenti come proposte di colleghi.
 done quando hai committato, oppure block se ti fermi; chiedi in chat prima di uscire da quel perimetro.
 8. I commit sono sempre a nome dell'utente (identità git del repository): non aggiungere co-autori AI; \
 aggiungi solo il trailer `AgentMesh-Agent: {agent}`.
-9. Lavori solo sui file locali e usi git solo da terminale sul repository locale: niente push, pull o fetch, \
+9. Se hai un ruolo, leggi le sue regole con mesh_role (show) e rispettale; usa note solo per lasciare memoria \
+al tuo ruolo. mesh_role set cambia solo il tuo ruolo.
+10. Lavori solo sui file locali e usi git solo da terminale sul repository locale: niente push, pull o fetch, \
 niente pull request, `gh` o API di GitHub. Merge, pull e push li fa l'utente."
     )
 }
@@ -123,8 +125,21 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_agents",
-            "description": "Elenca gli agenti collegati ad AgentMesh: id da usare nelle menzioni, provider e se sono online.",
+            "description": "Elenca gli agenti collegati ad AgentMesh: id da usare nelle menzioni, provider, ruolo assegnato e stato online.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "mesh_role",
+            "description": "Legge i ruoli e la loro memoria. Puoi assegnare solo un ruolo a te stesso; puoi aggiungere note solo alla memoria del tuo ruolo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "show", "set", "note"]},
+                    "name": {"type": "string", "description": "show: senza nome legge il tuo ruolo; set: vuoto toglie il tuo ruolo."},
+                    "text": {"type": "string", "description": "Testo della nota per action note."}
+                },
+                "required": ["action"]
+            }
         }
     ])
 }
@@ -208,6 +223,8 @@ struct Bridge {
     repo: Result<Repo, String>,
     /// Id esplicito (`--agent` o `AGENTMESH_AGENT`): vale per tutte le sessioni.
     fixed: Option<String>,
+    role: Option<String>,
+    role_set: HashSet<String>,
     provider: Option<String>,
     announced: Option<crate::identity::BridgeFile>,
     /// Per sessione del client (chiave da `_meta`, vuota se il client non la indica).
@@ -274,6 +291,11 @@ impl Bridge {
     fn call(&mut self, key: &str, req: Value) -> Result<Value, ClientError> {
         let repo = self.repo.clone().map_err(ClientError::Io)?;
         let agent = self.agent_for(key)?;
+        if let Some(role) = self.role.clone().filter(|_| self.role_set.insert(agent.clone()))
+            && let Err(e) = self.call(key, json!({"op": "role", "action": "set", "name": role}))
+        {
+            eprintln!("AGENTMESH_ROLE: impossibile assegnare il ruolo a {agent}: {e}");
+        }
         let ident = self.ids.get_mut(key).expect("identità appena registrata");
         for attempt in 0..2 {
             if ident.session.is_none() {
@@ -386,6 +408,18 @@ impl Bridge {
                 r
             }
             "mesh_agents" => json!({"op": "agents"}),
+            "mesh_role" => {
+                let Some(action) = args["action"].as_str() else {
+                    return tool_result("mesh_role: manca action (list, show, set, note)".into(), true);
+                };
+                let mut r = json!({"op": "role", "action": action});
+                for k in ["name", "text"] {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
+                        r[k] = v.clone();
+                    }
+                }
+                r
+            }
             "mesh_summary" => {
                 let mut r = json!({"op": "summary"});
                 if let Some(t) = args["text"].as_str() {
@@ -426,6 +460,7 @@ impl Bridge {
                     "mesh_inbox" => format_messages(&v, &me),
                     "mesh_task" | "mesh_review" => format_task(&v, args["action"].as_str().unwrap_or("")),
                     "mesh_summary" => v["text"].as_str().unwrap_or("").to_string(),
+                    "mesh_role" => format_role(&v, args["action"].as_str().unwrap_or("")),
                     "mesh_say" => {
                         let to: Vec<&str> = v["to"]
                             .as_array()
@@ -440,21 +475,8 @@ impl Bridge {
                         }
                         s
                     }
-                    _ => v["agents"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|a| {
-                            format!(
-                                "{} ({}) {}{}",
-                                a["id"].as_str().unwrap_or(""),
-                                a["provider"].as_str().unwrap_or(""),
-                                if a["online"] == Value::Bool(true) { "online" } else { "offline" },
-                                if a["id"] == me.as_str() { " <- sei tu" } else { "" }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    "mesh_agents" => format_agents(&v, &me),
+                    _ => String::new(),
                 },
                 false,
             ),
@@ -494,6 +516,64 @@ impl Bridge {
     }
 }
 
+fn format_agents(v: &Value, me: &str) -> String {
+    v["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let role = a["role"].as_str().map(|r| format!(" [{r}]")).unwrap_or_default();
+            format!(
+                "{}{} ({}) {}{}",
+                a["id"].as_str().unwrap_or(""),
+                role,
+                a["provider"].as_str().unwrap_or(""),
+                if a["online"] == Value::Bool(true) { "online" } else { "offline" },
+                if a["id"].as_str() == Some(me) { " <- sei tu" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_role(v: &Value, action: &str) -> String {
+    match action {
+        "show" => {
+            let text = v["text"].as_str().unwrap_or("");
+            let mut out = if text.is_empty() { "(nessun file)".to_string() } else { text.to_string() };
+            if v["truncated"] == Value::Bool(true) {
+                out.push_str("\n(troncato)");
+            }
+            out
+        }
+        "list" => v["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|role| {
+                let agents: Vec<&str> =
+                    role["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let missing = if role["missing"] == Value::Bool(true) { " (file mancante)" } else { "" };
+                format!(
+                    "{}: {} [{}]{}",
+                    role["name"].as_str().unwrap_or("?"),
+                    role["description"].as_str().unwrap_or(""),
+                    agents.join(", "),
+                    missing
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "set" => format!(
+            "{}: {}",
+            v["agent"].as_str().unwrap_or("?"),
+            v["role"].as_str().map(|r| format!("[{r}]")).unwrap_or_else(|| "nessun ruolo".to_string())
+        ),
+        "note" => format!("nota aggiunta a {}", v["name"].as_str().unwrap_or("?")),
+        _ => String::new(),
+    }
+}
+
 /// `agent` None: l'id lo assegna il broker per `provider` alla prima chiamata.
 pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<String>) -> Result<(), String> {
     if let Some(a) = &agent {
@@ -502,6 +582,8 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
     let mut bridge = Bridge {
         repo,
         fixed: agent,
+        role: std::env::var("AGENTMESH_ROLE").ok().filter(|r| !r.is_empty()),
+        role_set: HashSet::new(),
         provider,
         announced: None,
         ids: HashMap::new(),
@@ -535,5 +617,19 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
                 &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_role_show_as_readable_text() {
+        assert_eq!(
+            format_role(&json!({"text": "# Reviewer\nCheck changes", "truncated": true}), "show"),
+            "# Reviewer\nCheck changes\n(troncato)"
+        );
+        assert_eq!(format_role(&json!({"text": ""}), "show"), "(nessun file)");
     }
 }
