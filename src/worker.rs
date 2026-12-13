@@ -227,7 +227,7 @@ pub fn prompt(
     deny: &[String],
 ) -> String {
     let mut s = format!(
-        "You are {agent}, a headless AgentMesh agent. Work autonomously on the task below, then finish.\n\n\
+        "You are {agent}, a headless AgentMesh agent. Do the task below on your own, then exit.\n\n\
 Task: {id} - {title}\n",
         id = t.id,
         title = t.title
@@ -237,24 +237,20 @@ Task: {id} - {title}\n",
     }
     if let Some((name, file)) = role {
         // Only the path: the prompt stays small and the file is read if needed.
-        s += &format!(
-            "Role: {name}. Role rules and memory: {} (read it before starting, if it exists).\n",
-            file.display()
-        );
+        s += &format!("Role: {name}. Read its rules and memory first, if the file exists: {}\n", file.display());
     }
     s += &format!(
-        "Working folder (git worktree, already your current directory): {wt}\n\
+        "Worktree (your current directory): {wt}\n\
 Branch: {branch}\n\
-Files you may modify: {paths}\n\n\
+Files you may change: {paths}\n\n\
 Rules:\n\
-- Modify only those files and only in this worktree. Do not change branch; no push, pull, pull requests or GitHub API.\n\
-- Do not read, copy or commit secret files ({deny}).\n\
-- Commit the work with git in this worktree, with the git identity already configured (do not change it) and without \
-Co-authored-by trailers; add the trailer `AgentMesh-Agent: {agent}` to the message.\n\
-- The worktree may contain work from whoever had the task before you: check `git log` and `git status` and \
-continue from there, without redoing what is already committed.\n\
-- When you are done, finish with a short summary: AgentMesh publishes it in the task thread and sends the \
-work to review. If you cannot complete it, explain why and finish.\n",
+- Change only those files, only here. Do not switch branch; no push, pull, pull requests or GitHub API.\n\
+- Never read, copy or commit secret files ({deny}).\n\
+- Commit here with the configured git identity (do not change it), no Co-authored-by, trailer \
+`AgentMesh-Agent: {agent}`.\n\
+- Earlier work may exist: check `git log` and `git status` and continue, do not redo it.\n\
+- End with a short summary (posted to the task thread; the work goes to review). If you cannot finish, \
+say why and exit.\n",
         wt = worktree.display(),
         branch = t.branch.as_deref().unwrap_or("?"),
         paths = t.paths.join(", "),
@@ -313,7 +309,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let wt = Path::new("wt");
         let file = Path::new("roles/tester.md");
         let with = prompt(&t, "claude-1", Some(("tester", file)), wt, "", &[]);
-        assert!(with.contains("Role: tester. Role rules and memory: roles"), "{with}");
+        assert!(with.contains("Role: tester. Read its rules and memory first, if the file exists: roles"), "{with}");
         assert!(!prompt(&t, "claude-1", None, wt, "", &[]).contains("Role:"));
     }
 
