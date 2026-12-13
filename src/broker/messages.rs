@@ -63,8 +63,8 @@ pub(super) fn say(shared: &Shared, who: &Who, req: &Value) -> Res {
         return Ok(json!({"id": model::msg_id(*seq), "seq": seq, "duplicate": true}));
     }
     let mentions = model::parse_mentions(text);
-    let to =
-        model::resolve_mentions(&mentions, &st.agent_ids(), &from).map_err(|e| err("bad_mention", e.to_string()))?;
+    let to = model::resolve_mentions(&mentions, &st.agent_ids(), &st.roles(), &from)
+        .map_err(|e| err("bad_mention", e.to_string()))?;
     let hop = model::hop_for(&from, parent.as_ref().map(|p| p.hop));
     let suppressed = from != USER && hop > MAX_HOPS && to.iter().any(|t| t != USER);
     let (to_final, suppressed_to) = if suppressed {

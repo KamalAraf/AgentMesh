@@ -19,9 +19,10 @@ Thumbs.db
 # Impostazioni personali di Claude Code (permessi locali)
 .claude/settings.local.json
 
-# AgentMesh: stato locale della sessione (log, token, worktree); si versiona solo agentmesh.toml
+# AgentMesh: stato locale della sessione (log, token, worktree); si versionano solo agentmesh.toml e i ruoli
 .agentmesh/*
 !.agentmesh/agentmesh.toml
+!.agentmesh/roles/
 
 # graphify: si versionano solo la mappa (graph.json, GRAPH_REPORT.md, etichette); il resto è cache o stato locale
 graphify-out/cache/

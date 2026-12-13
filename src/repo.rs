@@ -81,23 +81,19 @@ pub fn check_git_version(cwd: &Path) -> Result<(), String> {
 }
 
 /// Righe che `start` aggiunge al .gitignore del progetto quando mancano.
-const GITIGNORE_BLOCK: &str = "# AgentMesh: stato locale (token, log, worktree); si versiona solo agentmesh.toml\n.agentmesh/*\n!.agentmesh/agentmesh.toml\n";
+const GITIGNORE_BLOCK: &str = "# AgentMesh: stato locale (token, log, worktree); si versionano solo agentmesh.toml e i ruoli\n.agentmesh/*\n!.agentmesh/roles/\n!.agentmesh/agentmesh.toml\n";
+/// I file dei ruoli (regole e memoria) si condividono con git.
+const ROLES_LINE: &str = "!.agentmesh/roles/";
 
 /// I token non devono mai finire in un commit. Se git non ignora `.agentmesh/`, AgentMesh aggiunge
 /// le sue righe in fondo al .gitignore del progetto (o lo crea). `start` rifiuta solo se i token
 /// restano visibili a git (per esempio perché già committati).
 pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
-    let ignored = || {
-        Command::new("git")
-            .args(["check-ignore", "-q", ".agentmesh/tokens.json"])
-            .current_dir(&repo.root)
-            .status()
-            .is_ok_and(|s| s.success())
-    };
+    let ignored = || ignored_by_git(repo, ".agentmesh/tokens.json");
+    let path = repo.root.join(".gitignore");
     if ignored() {
         return Ok(());
     }
-    let path = repo.root.join(".gitignore");
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if !current.contains(".agentmesh/*") {
         let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
@@ -112,6 +108,26 @@ pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
     Err(".agentmesh/tokens.json è visibile a git (forse è già stato committato): toglilo con \
 `git rm --cached .agentmesh/tokens.json` e controlla le regole del .gitignore"
         .to_string())
+}
+
+fn ignored_by_git(repo: &Repo, path: &str) -> bool {
+    Command::new("git").args(["check-ignore", "-q", path]).current_dir(&repo.root).status().is_ok_and(|s| s.success())
+}
+
+/// I file dei ruoli si versionano: se il blocco di una versione precedente li ignora, aggiunge
+/// la riga al .gitignore. Si chiama quando l'utente crea un ruolo; true se il file è cambiato.
+pub fn version_roles(repo: &Repo) -> Result<bool, String> {
+    let path = repo.root.join(".gitignore");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    if !current.lines().any(|l| l.trim() == ".agentmesh/*")
+        || current.lines().any(|l| l.trim() == ROLES_LINE)
+        || !ignored_by_git(repo, ".agentmesh/roles/x.md")
+    {
+        return Ok(false);
+    }
+    let sep = if current.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(&path, format!("{current}{sep}{ROLES_LINE}\n")).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
 }
 
 pub fn current_branch(root: &Path) -> Option<String> {

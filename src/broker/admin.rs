@@ -76,6 +76,7 @@ pub(super) fn agents(shared: &Shared) -> Value {
             json!({
                 "id": id,
                 "provider": a.provider,
+                "role": a.role,
                 "online": st.sessions.contains_key(id),
                 "cursor": st.persisted.cursors.get(id),
                 "rooms": a.subs.iter().map(|s| s.room.clone()).collect::<Vec<_>>(),
@@ -124,6 +125,17 @@ fn valid_provider(req: &Value) -> Result<&str, ApiError> {
 
 /// Registra l'agente e ne salva il token; restituisce token e seq dell'evento.
 fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result<(String, u64), ApiError> {
+    // `@nome` deve restare non ambiguo: un id o un alias uguale a un ruolo ne ruberebbe le menzioni.
+    for name in [id, model::alias_of(id)] {
+        if super::roles::exists(shared, name) {
+            return Err(err(
+                "role_conflict",
+                format!(
+                    "'{name}' è il nome di un ruolo: rinomina il ruolo (agentmesh role rm {name}) o scegli un altro id"
+                ),
+            ));
+        }
+    }
     let token = win::random_hex(16).map_err(|e| err("io_error", e.to_string()))?;
     let mut tokens = st.tokens.clone();
     tokens.insert(id.to_string(), token.clone());
