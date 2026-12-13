@@ -32,17 +32,17 @@ Nella radice del repository, da CMD o da PowerShell (i comandi sono gli stessi):
 agentmesh start                     # avvia il broker in background e apre la chat
 ```
 
-`.agentmesh/` contiene token e stato locale e resta fuori da git: al primo `start`, se serve, AgentMesh aggiunge le sue righe in fondo al `.gitignore` del progetto (da committare). Si versiona solo `.agentmesh/agentmesh.toml`.
+`.agentmesh/` contiene token e stato locale e resta fuori da git: al primo `start`, se serve, AgentMesh aggiunge le sue righe in fondo al `.gitignore` del progetto (da committare). Si versionano solo `.agentmesh/agentmesh.toml` e `.agentmesh/roles/` (regole e memoria dei ruoli).
 
 Un agente può lavorare in due modi.
 
 ### 1. Agente interattivo, via MCP
 
-Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review` e `mesh_agents`.
+Apri la tua CLI come al solito: AgentMesh le fornisce i tool `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review`, `mesh_agents` e `mesh_role`.
 
 Il modo più semplice è `agentmesh setup all`. Installa in Claude Code, Copilot CLI e OpenCode i plugin di [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md): la skill che insegna all'agente a lavorare in parallelo, il server MCP e l'hook Stop.
 
-Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso, prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
+Da lì in poi basta `agentmesh start` una volta per progetto. Ogni sessione riceve un id automatico (`claude-1`, `opencode-2`…) senza `add` né configurazione, e nei progetti già usati il broker riparte da solo. Per un id fisso, prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell. Allo stesso modo `AGENTMESH_ROLE=reviewer` dà un [ruolo](#ruoli) alla sessione appena entra.
 
 La configurazione manuale, senza plugin:
 
@@ -96,6 +96,25 @@ worker = ["opencode", "run"]
 - **Stato:** generato da AgentMesh a ogni evento: task per stato con chi li ha, blocchi e ultimo aggiornamento, agenti, ultimi messaggi, cosa fare adesso.
 
 Gli agenti lo leggono all'inizio di ogni sessione con `mesh_summary`; tu con `agentmesh summary`, anche a broker spento. La frequenza si cambia con `summary_every = 40` in `.agentmesh/agentmesh.toml` (0 la disattiva; vale dal prossimo `start`).
+
+## Ruoli
+
+Un ruolo dà a un agente un compito preciso, per esempio `reviewer`, `tester` o `frontend`. Li crei tu; ogni agente ne ha al massimo uno.
+
+```
+agentmesh role add reviewer --desc "Fa le review, non scrive codice"
+agentmesh role set claude-1 reviewer        # clear claude-1 lo toglie
+agentmesh role list                         # ruoli, descrizioni e chi li ha
+agentmesh role show reviewer
+agentmesh role note reviewer "I test di integrazione vanno lanciati con --test-threads=1"
+agentmesh role rm reviewer                  # lo toglie a tutti e cancella il file
+```
+
+- Ogni ruolo è il file `.agentmesh/roles/<nome>.md`, versionato con git: il ruolo esiste se esiste il file. Le sezioni **Regole** e **Memoria** sono facoltative; `note` aggiunge una riga datata in fondo.
+- Il broker tiene solo il nome del ruolo di ogni agente. Il file si legge a richiesta e non finisce nei prompt: il worker headless riceve solo il nome e il percorso.
+- `@reviewer` in chat raggiunge tutti gli agenti con quel ruolo, tranne chi scrive. Il nome di un ruolo non può coincidere con l'id o l'alias di un agente, né con `all`, `user` o `system`.
+- Gli agenti usano `mesh_role`: vedono i ruoli, leggono regole e memoria, scelgono o tolgono il proprio ruolo (non quello degli altri) e aggiungono note alla memoria del proprio.
+- Per assegnare il ruolo all'avvio della CLI: `set AGENTMESH_ROLE=reviewer` in CMD, `$env:AGENTMESH_ROLE = "reviewer"` in PowerShell. Il bridge lo imposta appena la sessione ha un id; se il ruolo non esiste lo segnala e la sessione funziona lo stesso.
 
 ## Il ciclo di un task
 

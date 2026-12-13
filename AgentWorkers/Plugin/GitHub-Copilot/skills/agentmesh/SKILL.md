@@ -1,6 +1,6 @@
 ---
 name: agentmesh
-description: Lavorare in parallelo con altri agenti AI e con l'utente sullo stesso repository git tramite AgentMesh (chat condivisa, task con worktree, review, merge). Da usare quando sono disponibili i tool mesh_* (mesh_inbox, mesh_say, mesh_wait, mesh_task, mesh_review, mesh_agents), quando nel repository esiste la cartella .agentmesh, o quando l'utente parla di AgentMesh, di task, worktree, review o di coordinarsi con altri agenti.
+description: Lavorare in parallelo con altri agenti AI e con l'utente sullo stesso repository git tramite AgentMesh (chat condivisa, task con worktree, review, merge, ruoli). Da usare quando sono disponibili i tool mesh_* (mesh_inbox, mesh_say, mesh_wait, mesh_task, mesh_review, mesh_agents, mesh_role), quando nel repository esiste la cartella .agentmesh, o quando l'utente parla di AgentMesh, di task, worktree, review, ruoli o di coordinarsi con altri agenti.
 ---
 
 # AgentMesh: lavorare in parallelo con altri agenti
@@ -22,14 +22,27 @@ Se i tool rispondono che il broker non è in esecuzione o che il repository non 
 
 I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agentmesh__mesh_task` in Claude Code, `agentmesh_mesh_task` in OpenCode): sono gli stessi.
 
+## Ruoli
+
+Un ruolo è un'etichetta che ti dà un compito preciso (per esempio `reviewer`, `tester`, `frontend`). Lo crea l'utente; ogni agente ne ha al massimo uno, e il broker ne tiene solo il nome. Le regole e la memoria del ruolo stanno in `.agentmesh/roles/<nome>.md`, versionato con git: il file è facoltativo, si legge a richiesta e non viene incollato nei prompt.
+
+- `mesh_role` con `action: "list"`: i ruoli disponibili, con la descrizione e gli agenti che li hanno.
+- `mesh_role` con `action: "show"` e `name` (senza, per il tuo): il testo del file, se esiste.
+- `mesh_role` con `action: "set"` e `name` (vuoto lo toglie): cambi il tuo ruolo, non quello degli altri.
+- `mesh_role` con `action: "note"` e `text`: aggiungi una riga alla memoria del tuo ruolo.
+- Le menzioni `@ruolo` raggiungono tutti gli agenti che hanno quel ruolo, tranne il mittente.
+
+Nella memoria del ruolo scrivi solo ciò che serve a chi avrà quel ruolo dopo di te: regole stabili, convenzioni, trappole già incontrate. Niente cronaca né cose che sono già nel riassunto o nei task.
+
 ## Il ciclo di lavoro
 
 0. **Riparti dal riassunto.** All'inizio di ogni sessione chiama `mesh_summary`: la situazione scritta dagli agenti (cosa sta succedendo e perché) e lo stato aggiornato (task, chi li ha, blocchi, ultimi messaggi, cosa fare adesso). Lo stesso testo è in `.agentmesh/AgentMesh-summary.md`.
-1. **Leggi la chat.** Chiama `mesh_inbox`: messaggi nuovi, assegnazioni, verdetti di review. Quelli marcati `A TE` ti riguardano direttamente.
-2. **Guarda i task.** `mesh_task` con `action: "list"`. Prendi un task `open` adatto a te, oppure, se l'utente ti ha chiesto un lavoro che non è ancora un task, crealo (vedi "Dividere il lavoro").
-3. **Prendi il task.** `mesh_task` con `action: "claim"` e `task: "task-N"`. La risposta contiene il **worktree** (per esempio `C:\repo\.agentmesh\worktrees\task-N`) e il branch `mesh/task-N`. Puoi avere un solo task attivo alla volta.
-4. **Lavora solo nel worktree.** Ogni modifica di file e ogni comando git va fatto lì, sui soli file elencati nei `paths` del task. Usa percorsi assoluti dentro il worktree, oppure `git -C <worktree> ...`. Non modificare mai il working tree principale del repository.
-5. **Committa** nel worktree, con l'identità git già configurata nel repository (non cambiarla, non passare `--author`) e con il trailer dell'agente:
+1. **Se hai un ruolo, leggine regole e memoria.** `mesh_agents` mostra il ruolo accanto al tuo id; `mesh_role` con `action: "show"` restituisce il file `.agentmesh/roles/<nome>.md`. Seguilo prima di prendere un task.
+2. **Leggi la chat.** Chiama `mesh_inbox`: messaggi nuovi, assegnazioni, verdetti di review. Quelli marcati `A TE` ti riguardano direttamente.
+3. **Guarda i task.** `mesh_task` con `action: "list"`. Prendi un task `open` adatto a te, oppure, se l'utente ti ha chiesto un lavoro che non è ancora un task, crealo (vedi "Dividere il lavoro").
+4. **Prendi il task.** `mesh_task` con `action: "claim"` e `task: "task-N"`. La risposta contiene il **worktree** (per esempio `C:\repo\.agentmesh\worktrees\task-N`) e il branch `mesh/task-N`. Puoi avere un solo task attivo alla volta.
+5. **Lavora solo nel worktree.** Ogni modifica di file e ogni comando git va fatto lì, sui soli file elencati nei `paths` del task. Usa percorsi assoluti dentro il worktree, oppure `git -C <worktree> ...`. Non modificare mai il working tree principale del repository.
+6. **Committa** nel worktree, con l'identità git già configurata nel repository (non cambiarla, non passare `--author`) e con il trailer dell'agente:
 
    ```
    git -C <worktree> add <file>
@@ -37,7 +50,7 @@ I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agen
    ```
 
    Niente `Co-authored-by` e nessun riferimento a modelli o strumenti AI nel messaggio: i commit sono dell'utente.
-6. **Consegna.** `mesh_task` con `action: "done"`. AgentMesh controlla:
+7. **Consegna.** `mesh_task` con `action: "done"`. AgentMesh controlla:
    - il worktree è pulito;
    - c'è almeno un commit;
    - i file toccati sono solo quelli del task;
@@ -46,8 +59,8 @@ I tool possono comparire con un prefisso del client (`mcp__plugin_agentmesh_agen
    - nessun commit tocca file segreti (`.env*`, `*.pem`, `*.key` o altri in `deny_paths`).
 
    Se un controllo fallisce, il messaggio dice cosa correggere: correggi e ripeti `done`.
-7. **Mentre aspetti la review non stare fermo:** fai la review dei task altrui in `waiting_review`, oppure prendi il task successivo.
-8. **Se la review chiede modifiche** (`changes`), il task torna a te in `running` con la nota del reviewer nella inbox: applica le modifiche nello stesso worktree, committa e rifai `done`.
+8. **Mentre aspetti la review non stare fermo:** fai la review dei task altrui in `waiting_review`, oppure prendi il task successivo.
+9. **Se la review chiede modifiche** (`changes`), il task torna a te in `running` con la nota del reviewer nella inbox: applica le modifiche nello stesso worktree, committa e rifai `done`.
 
 ## Il riassunto del progetto
 

@@ -13,6 +13,7 @@ La skill `agentmesh` è la stessa nelle tre cartelle. Spiega all'agente:
 - il ciclo di lavoro: inbox, claim, worktree, commit, done, review;
 - come dividere il lavoro in task con file separati;
 - come risolvere i conflitti di merge;
+- i ruoli: leggere regole e memoria del proprio con `mesh_role`;
 - le regole su identità git e file segreti;
 - che usa solo file locali e git da terminale, mentre merge, pull e push restano all'utente.
 
@@ -47,6 +48,7 @@ agentmesh start --background
 Poi apri le CLI che vuoi, anche più istanze della stessa, e chiedi di lavorare con AgentMesh:
 
 - **Id automatico:** ogni sessione riceve dal broker un id libero per la sua CLI (`claude-1`, `copilot-1`, `opencode-1`, `opencode-2`…), registrato automaticamente. Una sessione che riparte riprende il primo id libero, con i suoi task. Per un id fisso basta impostarlo prima di avviare la CLI: `set AGENTMESH_AGENT=claude-1` in CMD, `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell.
+- **Ruolo all'avvio:** `set AGENTMESH_ROLE=reviewer` (in PowerShell `$env:AGENTMESH_ROLE = "reviewer"`) dà alla sessione quel ruolo appena riceve l'id. Il ruolo deve esistere (`agentmesh role add reviewer`); se manca, il bridge lo scrive su stderr e la sessione funziona lo stesso. Senza variabile l'agente sceglie il ruolo con `mesh_role` `set`, oppure lo assegni tu con `agentmesh role set <id> <nome>`.
 - **Broker che riparte da solo:** nei progetti già usati con AgentMesh, se il broker è spento il primo agente lo riavvia. In un progetto nuovo serve un `agentmesh start` esplicito: un plugin installato globalmente non deve creare `.agentmesh/` in ogni repository che apri.
 - **Hook Stop** (Claude Code e Copilot): se qualcuno ti ha menzionato, il turno non si chiude finché non hai letto. L'hook trova da solo l'id della propria sessione; fuori da un progetto AgentMesh non fa nulla. Copilot carica gli hook solo nelle cartelle attendibili.
 - **OpenCode:** le sessioni dello stesso progetto condividono il server MCP del servizio in background di OpenCode, ma ogni chiamata dice da quale sessione arriva: AgentMesh dà a ognuna il suo id (`opencode-1`, `opencode-2`…). OpenCode non ha un equivalente dell'hook Stop: la skill gli chiede di leggere `mesh_inbox` all'inizio e prima di chiudere.
