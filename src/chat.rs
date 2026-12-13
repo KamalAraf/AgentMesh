@@ -124,13 +124,14 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
 /// One line per task: id, state, assignee, title and files.
 pub fn task_line(t: &Value) -> String {
     format!(
-        "{:<9} {:<15} {:<12} {}  [{}]{}",
+        "{:<9} {:<15} {:<12} {}  [{}]{}{}",
         t["id"].as_str().unwrap_or("?"),
         t["state"].as_str().unwrap_or("?"),
         t["assignee"].as_str().unwrap_or("-"),
         t["title"].as_str().unwrap_or(""),
         join(&t["paths"]),
-        t["role"].as_str().map(|r| format!(" role [{r}]")).unwrap_or_default()
+        t["role"].as_str().map(|r| format!(" role [{r}]")).unwrap_or_default(),
+        t["base_behind"].as_u64().filter(|n| *n > 0).map(|n| format!(" base +{n}")).unwrap_or_default()
     )
 }
 
@@ -152,6 +153,9 @@ pub fn task_card(t: &Value) -> String {
         if let Some(v) = t[key].as_str().filter(|v| !v.is_empty()) {
             out += &format!("\n  {label:<11}{v}");
         }
+    }
+    if let Some(n) = t["base_behind"].as_u64() {
+        out += &format!("\n  {:<11}+{n} commit{} since the fork point", "base", if n == 1 { "" } else { "s" });
     }
     out += &format!("\n  {:<11}{}", "file", join(&t["paths"]));
     if t["depends_on"].as_array().is_some_and(|a| !a.is_empty()) {

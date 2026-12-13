@@ -281,10 +281,38 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
     if !untagged.is_empty() {
         warnings.push(format!("commits without an AgentMesh-Agent trailer: {}", untagged.join(", ")));
     }
+    if !base.is_empty()
+        && let Some(conflicts) = base_conflicts(repo, base, branch)
+    {
+        warnings.push(format!(
+            "conflicts with {base} in: {}. Merge {base} into {branch} and resolve them before review",
+            conflicts.join(", ")
+        ));
+    }
     let n = files.len();
     let plural = |k: usize| if k == 1 { "" } else { "s" };
     warnings.insert(0, format!("{count} commit{}, {n} file{}", plural(count as usize), plural(n)));
     Ok(warnings)
+}
+
+/// Commits on `base` the branch does not have yet (equals fork_point..base until base is merged in).
+/// Computed when shown, never stored.
+pub fn base_behind(repo: &Repo, task: &Task, base: &str) -> Option<u64> {
+    let branch = task.branch.as_ref().filter(|_| !base.is_empty() && !task.is_terminal())?;
+    repo::git(&repo.root, &["rev-list", "--count", &format!("{branch}..{base}")]).ok()?.parse().ok()
+}
+
+/// Files that conflict when merging `branch` into `base`; None if clean or merge-tree is unavailable.
+fn base_conflicts(repo: &Repo, base: &str, branch: &str) -> Option<Vec<String>> {
+    let out = std::process::Command::new("git")
+        .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch])
+        .current_dir(&repo.root)
+        .output()
+        .ok()?;
+    // Exit 1 = conflicts; stdout: the tree id, then the conflicting files.
+    (out.status.code() == Some(1)).then(|| {
+        String::from_utf8_lossy(&out.stdout).lines().skip(1).filter(|l| !l.is_empty()).map(String::from).collect()
+    })
 }
 
 /// Removes the worktree only if it has no uncommitted changes. The branch stays.

@@ -218,15 +218,29 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
 }
 
 fn list(shared: &Shared) -> Value {
-    let st = State::lock(shared);
-    json!({"tasks": st.tasks.values().collect::<Vec<_>>()})
+    let (tasks, base) = {
+        let st = State::lock(shared);
+        (st.tasks.values().cloned().collect::<Vec<_>>(), st.persisted.base.clone().unwrap_or_default())
+    };
+    json!({"tasks": tasks.iter().map(|t| with_base_behind(shared, t, &base)).collect::<Vec<_>>()})
 }
 
 fn show(shared: &Shared, req: &Value) -> Res {
-    let st = State::lock(shared);
-    let t = get(&st, req)?;
+    let (t, base) = {
+        let st = State::lock(shared);
+        (get(&st, req)?, st.persisted.base.clone().unwrap_or_default())
+    };
     let worktree = t.branch.as_ref().map(|_| task::worktree_path(&shared.repo, &t.id).display().to_string());
-    Ok(json!({"task": t, "worktree": worktree}))
+    Ok(json!({"task": with_base_behind(shared, &t, &base), "worktree": worktree}))
+}
+
+/// The task as JSON plus `base_behind` (git runs after the State lock is released).
+fn with_base_behind(shared: &Shared, t: &Task, base: &str) -> Value {
+    let mut v = json!(t);
+    if let Some(n) = task::base_behind(&shared.repo, t, base) {
+        v["base_behind"] = json!(n);
+    }
+    v
 }
 
 /// Text for the assignee when the task becomes running: everything they need to know.
