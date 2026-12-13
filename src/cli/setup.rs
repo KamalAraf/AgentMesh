@@ -163,7 +163,7 @@ fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
     if dst.exists()
         && std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len()
             == std::fs::metadata(&dst).map_err(|e| format!("{}: {e}", dst.display()))?.len()
-        && file_hash(src)? == file_hash(&dst)?
+        && read(src)? == read(&dst)?
     {
         return Ok(dst);
     }
@@ -212,12 +212,8 @@ fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
     Ok(dst)
 }
 
-fn file_hash(path: &Path) -> Result<u64, String> {
-    use std::hash::{Hash, Hasher};
-    let contents = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    contents.hash(&mut hasher);
-    Ok(hasher.finish())
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn parse(text: &str) -> Value {
