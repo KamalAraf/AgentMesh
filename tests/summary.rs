@@ -69,3 +69,56 @@ fn broker_asks_a_connected_agent_and_stops_once_it_is_written() {
     assert_eq!(asks(&r), before, "scritta la situazione, il conteggio riparte");
     b.stop();
 }
+
+#[test]
+fn broker_asks_once_when_an_agent_arrives_after_a_quiet_period() {
+    let r = TestRepo::new("summaryonce", true);
+    std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
+    std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "summary_every = 3\n").unwrap();
+    r.start();
+    // Nessun agente online: gli eventi si accumulano oltre più soglie.
+    for i in 0..8 {
+        r.ok(&["say", &format!("messaggio {i}")]);
+    }
+    let mut b = Bridge::start(&r, "copilot");
+    b.whoami();
+    r.ok(&["say", "ancora uno"]);
+    let seqs: Vec<u64> = r
+        .events()
+        .iter()
+        .filter(|e| {
+            e["from"] == "system" && e["body"]["text"].as_str().is_some_and(|t| t.contains("aggiorna il riassunto"))
+        })
+        .map(|e| e["seq"].as_u64().unwrap())
+        .collect();
+    assert!(!seqs.is_empty(), "l'agente arrivato riceve la richiesta");
+    assert!(seqs.windows(2).all(|w| w[1] > w[0] + 1), "mai due richieste di fila: {seqs:?}");
+    b.stop();
+}
+
+#[test]
+fn broker_asks_again_at_the_next_threshold() {
+    let r = TestRepo::new("summarynext", true);
+    std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
+    std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "summary_every = 3\n").unwrap();
+    r.start();
+    let mut b = Bridge::start(&r, "copilot");
+    b.whoami();
+    let asks = |r: &TestRepo| {
+        r.events()
+            .iter()
+            .filter(|e| {
+                e["from"] == "system" && e["body"]["text"].as_str().is_some_and(|t| t.contains("aggiorna il riassunto"))
+            })
+            .count()
+    };
+    // Ogni soglia vale una richiesta, senza saltarne: 12 eventi nuovi con soglia 3 ne danno 4.
+    let start = asks(&r);
+    let mut seen = vec![];
+    for i in 0..12 {
+        r.ok(&["say", &format!("m{i}")]);
+        seen.push(asks(&r) - start);
+    }
+    assert!(seen.windows(2).all(|w| w[1] - w[0] <= 1), "mai più di una richiesta per volta: {seen:?}");
+    assert!(*seen.last().unwrap() >= 3, "le soglie successive non si saltano: {seen:?}");
+}
