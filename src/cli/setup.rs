@@ -151,25 +151,69 @@ fn data_dir() -> Result<PathBuf, String> {
 /// the CLIs keep bridges open. An exe in use cannot be overwritten but can be renamed.
 fn install_exe(bin: &Path) -> Result<PathBuf, String> {
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
+    install_exe_from(&src, bin)
+}
+
+fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
     let dst = bin.join("agentmesh.exe");
     if src == dst {
         return Ok(dst);
     }
     std::fs::create_dir_all(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    if dst.exists()
+        && std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len()
+            == std::fs::metadata(&dst).map_err(|e| format!("{}: {e}", dst.display()))?.len()
+        && read(src)? == read(&dst)?
+    {
+        return Ok(dst);
+    }
+
     // Old copies still used by an open bridge cannot be deleted: retry next time.
     for e in std::fs::read_dir(bin).map_err(|e| e.to_string())?.flatten() {
         if e.file_name().to_string_lossy().starts_with("agentmesh.old-") {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    if dst.exists() {
+
+    let new = bin.join("agentmesh.exe.new");
+    if let Err(e) = std::fs::copy(src, &new) {
+        let _ = std::fs::remove_file(&new);
+        return Err(format!("copy to {}: {e}", new.display()));
+    }
+
+    let old = if dst.exists() {
         let stamp =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let old = bin.join(format!("agentmesh.old-{stamp}.exe"));
-        std::fs::rename(&dst, &old).map_err(|e| format!("{}: {e}", dst.display()))?;
+        if let Err(e) = std::fs::rename(&dst, &old) {
+            let _ = std::fs::remove_file(&new);
+            return Err(format!("{}: {e}", dst.display()));
+        }
+        Some(old)
+    } else {
+        None
+    };
+
+    if let Err(e) = std::fs::rename(&new, &dst) {
+        let _ = std::fs::remove_file(&new);
+        if let Some(old) = &old
+            && let Err(restore) = std::fs::rename(old, &dst)
+        {
+            return Err(format!(
+                "install {}: {e}; restore {} to {}: {restore}",
+                dst.display(),
+                old.display(),
+                dst.display()
+            ));
+        }
+        return Err(format!("install {}: {e}", dst.display()));
     }
-    std::fs::copy(&src, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+
     Ok(dst)
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn parse(text: &str) -> Value {
@@ -366,6 +410,43 @@ fn merge_server(path: &Path, key: &str, server: Value, empty: Value) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_exe_skips_identical_copy_and_replaces_changed_copy() {
+        let temp = std::env::temp_dir().join(format!("agentmesh-install-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let bin = temp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dst = bin.join("agentmesh.exe");
+        let src = temp.join("source.exe");
+        let src_contents = b"current executable";
+        std::fs::write(&src, src_contents).unwrap();
+
+        std::fs::write(&dst, src_contents).unwrap();
+        let result = install_exe_from(&src, &bin).unwrap();
+        assert_eq!(result, dst);
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "identical exe is a no-op");
+
+        std::fs::write(&dst, b"old executable").unwrap();
+        install_exe_from(&src, &bin).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), src_contents);
+        assert!(
+            std::fs::read_dir(&bin)
+                .unwrap()
+                .any(|entry| { entry.unwrap().file_name().to_string_lossy().starts_with("agentmesh.old-") }),
+            "changed exe is retained under the old name"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn plugin_skills_are_byte_identical() {
+        let claude = include_str!("../../AgentWorkers/Plugin/Claude/agentmesh/skills/agentmesh/SKILL.md");
+        let copilot = include_str!("../../AgentWorkers/Plugin/GitHub-Copilot/skills/agentmesh/SKILL.md");
+        let opencode = include_str!("../../AgentWorkers/Plugin/OpenCode/skills/agentmesh/SKILL.md");
+        assert_eq!(claude, copilot);
+        assert_eq!(claude, opencode);
+    }
 
     /// setup modifies these fields: if a plugin file changes shape, the test flags it.
     #[test]
