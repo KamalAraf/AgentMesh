@@ -316,6 +316,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         st.save_snapshot(&repo);
         summary::write(&st, &shared);
     }
+    summary::write_guide(&repo);
 
     let mut pipe = first;
     loop {

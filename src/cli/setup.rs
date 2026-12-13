@@ -37,7 +37,7 @@ OpenCode (configurazione di progetto, opencode.json nella radice del repository)
 }
 
 // File dei plugin, inclusi nell'eseguibile: `setup` funziona ovunque sia installato agentmesh.exe.
-const SKILL: &str = include_str!("../../AgentWorkers/Plugin/Claude/agentmesh/skills/agentmesh/SKILL.md");
+use crate::mcp::SKILL;
 const CLAUDE_MARKETPLACE: &str = include_str!("../../AgentWorkers/Plugin/Claude/.claude-plugin/marketplace.json");
 const CLAUDE_PLUGIN: &str = include_str!("../../AgentWorkers/Plugin/Claude/agentmesh/.claude-plugin/plugin.json");
 const CLAUDE_MCP: &str = include_str!("../../AgentWorkers/Plugin/Claude/agentmesh/.mcp.json");

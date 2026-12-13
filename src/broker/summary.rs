@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 
 pub(super) const FILE: &str = "AgentMesh-summary.md";
+/// Come si lavora con AgentMesh, per ogni CLI: la skill senza frontmatter.
+pub(super) const GUIDE: &str = "AgentMesh-guide.md";
 const RECENT_MESSAGES: usize = 15;
 const LINE_MAX: usize = 240;
 
@@ -81,6 +83,7 @@ pub(super) fn render(st: &State) -> String {
         st.persisted.base.as_deref().unwrap_or("?"),
         win::local_hms(&crate::model::now_rfc3339())
     );
+    s += &format!("Come si lavora con AgentMesh: `.agentmesh/{GUIDE}` (o la skill `agentmesh`).\n\n");
     s += "## Situazione\n\n";
     match &r.narrative {
         Some((at, who, text)) => s += &format!("_Scritta da {who} alle {at}._\n\n{}\n\n", text.trim()),
@@ -180,6 +183,15 @@ pub(super) fn render(st: &State) -> String {
 }
 
 /// Riscrive il file. Chiamata con lo stato bloccato, dopo gli eventi che cambiano il riassunto.
+/// Scrive la guida se manca o è di un'altra versione di AgentMesh.
+pub(super) fn write_guide(repo: &crate::repo::Repo) {
+    let path = repo.dir.join(GUIDE);
+    let guide = crate::mcp::guide();
+    if std::fs::read(&path).ok().as_deref() != Some(guide.as_bytes()) {
+        let _ = super::write_atomic(&path, guide.as_bytes());
+    }
+}
+
 pub(super) fn write(st: &State, shared: &Shared) {
     let _ = super::write_atomic(&shared.repo.dir.join(FILE), render(st).as_bytes());
 }

@@ -122,3 +122,20 @@ fn broker_asks_again_at_the_next_threshold() {
     assert!(seen.windows(2).all(|w| w[1] - w[0] <= 1), "mai più di una richiesta per volta: {seen:?}");
     assert!(*seen.last().unwrap() >= 3, "le soglie successive non si saltano: {seen:?}");
 }
+
+#[test]
+fn broker_writes_the_agent_guide_and_points_to_it() {
+    let r = TestRepo::new("guide", true);
+    r.start();
+    let guide = std::fs::read_to_string(r.dir.join(".agentmesh/AgentMesh-guide.md")).unwrap();
+    assert!(guide.starts_with("# AgentMesh"), "senza frontmatter: {}", &guide[..40.min(guide.len())]);
+    assert!(guide.contains("mesh_task"));
+    let summary = std::fs::read_to_string(r.dir.join(".agentmesh/AgentMesh-summary.md")).unwrap();
+    assert!(summary.contains(".agentmesh/AgentMesh-guide.md"));
+    // A restart leaves an unchanged guide alone.
+    let path = r.dir.join(".agentmesh/AgentMesh-guide.md");
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    r.ok(&["stop"]);
+    r.start();
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+}
