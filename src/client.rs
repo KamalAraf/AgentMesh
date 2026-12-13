@@ -1,4 +1,4 @@
-//! Client del broker: richiesta/risposta NDJSON sulla named pipe.
+//! Broker client: NDJSON request/response over the named pipe.
 
 use crate::model::MAX_FRAME;
 use crate::repo::Repo;
@@ -8,10 +8,10 @@ use std::io::{self, BufRead, BufReader, Write};
 
 #[derive(Debug)]
 pub enum ClientError {
-    /// Nessun broker in ascolto per questo repository.
+    /// No broker listening for this repository.
     Offline,
     Io(String),
-    /// Errore restituito dal broker: codice e messaggio leggibile.
+    /// Error returned by the broker: code and readable message.
     Api {
         code: String,
         message: String,
@@ -23,9 +23,9 @@ impl std::fmt::Display for ClientError {
         match self {
             ClientError::Offline => write!(
                 f,
-                "server_offline: AgentMesh non è in esecuzione per questo repository (avvialo con `agentmesh start`)"
+                "server_offline: AgentMesh is not running for this repository (start it with `agentmesh start`)"
             ),
-            ClientError::Io(e) => write!(f, "errore di comunicazione con il broker: {e}"),
+            ClientError::Io(e) => write!(f, "communication error with the broker: {e}"),
             ClientError::Api { code, message } => write!(f, "{code}: {message}"),
         }
     }
@@ -37,11 +37,11 @@ impl From<io::Error> for ClientError {
     }
 }
 
-/// Chi si presenta al broker.
+/// Who introduces themselves to the broker.
 #[derive(Clone)]
 pub enum Ident {
     User,
-    /// `session = true`: la connessione unica e duratura dell'agente (bridge MCP).
+    /// `session = true`: the agent's single long-lived connection (MCP bridge).
     Agent {
         id: String,
         token: String,
@@ -49,7 +49,7 @@ pub enum Ident {
     },
 }
 
-/// Legge una riga fino a `max` byte. `Ok(None)` = fine del flusso.
+/// Reads a line up to `max` bytes. `Ok(None)` = end of stream.
 pub fn read_line_limited(r: &mut impl BufRead, max: usize) -> io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::new();
     loop {
@@ -66,7 +66,7 @@ pub fn read_line_limited(r: &mut impl BufRead, max: usize) -> io::Result<Option<
         buf.extend_from_slice(avail);
         r.consume(n);
         if buf.len() > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame troppo grande"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
         }
     }
 }
@@ -94,14 +94,14 @@ impl Client {
         Ok(c)
     }
 
-    /// Invia una richiesta e attende la risposta (le righe vuote sono keepalive del broker).
+    /// Sends a request and waits for the response (empty lines are broker keepalives).
     pub fn call(&mut self, req: Value) -> Result<Value, ClientError> {
         let mut line = serde_json::to_vec(&req).map_err(|e| ClientError::Io(e.to_string()))?;
         line.push(b'\n');
         self.r.get_ref().write_all(&line)?;
         loop {
             let Some(resp) = read_line_limited(&mut self.r, crate::model::MAX_RESPONSE + MAX_FRAME)? else {
-                return Err(ClientError::Io("il broker ha chiuso la connessione".into()));
+                return Err(ClientError::Io("the broker closed the connection".into()));
             };
             if resp.iter().all(|b| b.is_ascii_whitespace()) {
                 continue;
@@ -118,15 +118,15 @@ impl Client {
     }
 }
 
-/// Token di un agente, letto da `.agentmesh/tokens.json` (mai dalla config del client MCP).
+/// Token of an agent, read from `.agentmesh/tokens.json` (never from the MCP client config).
 pub fn load_token(repo: &Repo, agent: &str) -> Result<String, String> {
     let data = std::fs::read_to_string(repo.tokens_path())
-        .map_err(|_| format!("nessun token per '{agent}': registralo con `agentmesh add {agent} --provider ...`"))?;
-    let map: Value = serde_json::from_str(&data).map_err(|e| format!("tokens.json non valido: {e}"))?;
+        .map_err(|_| format!("no token for '{agent}': register it with `agentmesh add {agent} --provider ...`"))?;
+    let map: Value = serde_json::from_str(&data).map_err(|e| format!("tokens.json is invalid: {e}"))?;
     map[agent]
         .as_str()
         .map(String::from)
-        .ok_or_else(|| format!("agente '{agent}' non registrato: usa `agentmesh add {agent} --provider ...`"))
+        .ok_or_else(|| format!("agent '{agent}' is not registered: use `agentmesh add {agent} --provider ...`"))
 }
 
 #[cfg(test)]

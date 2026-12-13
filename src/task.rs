@@ -1,5 +1,5 @@
-//! Task: modello, regole sui path e operazioni git (worktree, controlli al `done`).
-//! Le transizioni di stato le applica il broker; qui solo logica pura e chiamate a git.
+//! Task: model, path rules and git operations (worktree, checks at `done`).
+//! State transitions are applied by the broker; here only pure logic and git calls.
 
 use crate::repo::{self, Repo};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ pub const APPROVED: &str = "approved";
 pub const MERGED: &str = "merged";
 pub const CANCELLED: &str = "cancelled";
 
-/// Stati in cui l'assegnatario tiene la lease del worktree.
+/// States in which the assignee holds the worktree lease.
 pub const LEASED: &[&str] = &[CLAIMED, RUNNING, BLOCKED];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -32,17 +32,17 @@ pub struct Task {
     pub assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
-    /// Ruolo richiesto per il claim (e dato agli aiutanti del task).
+    /// Role required to claim (and given to the task's helpers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_point: Option<String>,
-    /// Per un task `resolve`: il task di cui risolve i conflitti (lo sostituisce nel merge).
+    /// For a `resolve` task: the task whose conflicts it resolves (it replaces it in the merge).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolves: Option<String>,
-    /// Motivo dell'ultimo blocco.
+    /// Reason for the last block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -61,12 +61,12 @@ pub fn task_id(n: u64) -> String {
     format!("task-{n}")
 }
 
-/// Accetta `task-7` e `7`.
+/// Accepts `task-7` and `7`.
 pub fn parse_task_id(s: &str) -> Option<u64> {
     s.trim().strip_prefix("task-").unwrap_or(s.trim()).parse().ok().filter(|n| *n > 0)
 }
 
-/// Path relativo alla radice del repository, con `/`. `.` indica tutto il repository.
+/// Path relative to the repository root, with `/`. `.` means the whole repository.
 pub fn normalize_path(p: &str) -> Result<String, String> {
     let s = p.trim().replace('\\', "/");
     let s = s.trim_start_matches("./").trim_end_matches('/');
@@ -74,15 +74,15 @@ pub fn normalize_path(p: &str) -> Result<String, String> {
         return Ok(".".into());
     }
     if s.starts_with('/') || s.contains(':') {
-        return Err(format!("path assoluto non ammesso: '{p}' (usa un path relativo alla radice del repository)"));
+        return Err(format!("absolute path not allowed: '{p}' (use a path relative to the repository root)"));
     }
     if s.split('/').any(|c| c == ".." || c == "." || c.is_empty()) {
-        return Err(format!("path non valido: '{p}'"));
+        return Err(format!("invalid path: '{p}'"));
     }
     Ok(s.to_string())
 }
 
-/// `scope` copre `file` se è lo stesso path o una sua cartella. Windows non distingue maiuscole.
+/// `scope` covers `file` if it is the same path or one of its folders. Windows ignores case.
 pub fn covers(scope: &str, file: &str) -> bool {
     if scope == "." {
         return true;
@@ -111,7 +111,7 @@ fn git_path(p: &std::path::Path) -> String {
     p.display().to_string()
 }
 
-/// File modificati o non tracciati secondo `git status --porcelain`.
+/// Modified or untracked files according to `git status --porcelain`.
 pub fn dirty_files(dir: &std::path::Path) -> Result<Vec<String>, String> {
     let out = repo::git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
     Ok(out
@@ -119,7 +119,7 @@ pub fn dirty_files(dir: &std::path::Path) -> Result<Vec<String>, String> {
         .filter(|l| l.len() > 3)
         .map(|l| {
             let p = &l[3..];
-            // rinomina: "vecchio -> nuovo"
+            // rename: "old -> new"
             let p = p.rsplit(" -> ").next().unwrap_or(p);
             p.trim_matches('"').to_string()
         })
@@ -127,15 +127,15 @@ pub fn dirty_files(dir: &std::path::Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Esito della preparazione del worktree al claim/retry.
+/// Result of preparing the worktree at claim/retry.
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: String,
     pub fork_point: String,
 }
 
-/// Crea o riusa il worktree del task. Un task che ha già un branch lo riprende (con i commit
-/// del precedente assegnatario); un worktree cancellato a mano si ricrea dal branch, mai da base.
+/// Creates or reuses the task's worktree. A task that already has a branch resumes it (with the commits
+/// of the previous assignee); a worktree deleted by hand is recreated from the branch, never from base.
 pub fn ensure_worktree(repo: &Repo, task: &Task, base: &str) -> Result<Worktree, String> {
     let path = worktree_path(repo, &task.id);
     if let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) {
@@ -143,35 +143,35 @@ pub fn ensure_worktree(repo: &Repo, task: &Task, base: &str) -> Result<Worktree,
         if !alive {
             if path.exists() {
                 return Err(format!(
-                    "{} esiste ma non è un worktree git valido: spostalo o eliminalo e riprova",
+                    "{} exists but is not a valid git worktree: move or delete it and retry",
                     path.display()
                 ));
             }
             repo::git(&repo.root, &["worktree", "prune"])?;
             repo::git(&repo.root, &["worktree", "add", &git_path(&path), branch])
-                .map_err(|e| format!("ricreazione del worktree dal branch {branch} fallita: {e}"))?;
+                .map_err(|e| format!("recreating the worktree from branch {branch} failed: {e}"))?;
         }
         return Ok(Worktree { path, branch: branch.clone(), fork_point: fp.clone() });
     }
     let branch = branch_name(&task.id);
     if repo::git(&repo.root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
         return Err(format!(
-            "il branch {branch} esiste già ma il task non lo conosce: rinominalo o eliminalo (git branch -m/-d) e riprova"
+            "branch {branch} already exists but the task does not know it: rename or delete it (git branch -m/-d) and retry"
         ));
     }
     let fork_point = repo::git(&repo.root, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])
-        .map_err(|e| format!("branch base '{base}' non trovato: {e}"))?;
+        .map_err(|e| format!("base branch '{base}' not found: {e}"))?;
     if path.exists() {
-        return Err(format!("{} esiste già: spostalo o eliminalo e riprova", path.display()));
+        return Err(format!("{} already exists: move or delete it and retry", path.display()));
     }
     repo::git(&repo.root, &["worktree", "add", "-b", &branch, &git_path(&path), &fork_point])
-        .map_err(|e| format!("creazione del worktree fallita: {e}"))?;
+        .map_err(|e| format!("creating the worktree failed: {e}"))?;
     Ok(Worktree { path, branch, fork_point })
 }
 
-/// Controlli di `task done`. Errore = il task resta `running`; Ok = avvisi da mostrare.
-/// Glob minimo: `*` vale qualsiasi sequenza. Un pattern senza `/` si confronta con il nome del
-/// file, uno con `/` con il percorso intero.
+/// Checks of `task done`. Error = the task stays `running`; Ok = warnings to show.
+/// Minimal glob: `*` matches any sequence. A pattern without `/` is compared with the file
+/// name, one with `/` with the whole path.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     fn go(p: &[u8], s: &[u8]) -> bool {
         match p.split_first() {
@@ -184,10 +184,10 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     go(pattern.as_bytes(), target.as_bytes())
 }
 
-/// `deny` sono i pattern dei file segreti (`deny_paths`): nessun commit del task può toccarli.
+/// `deny` are the secret-file patterns (`deny_paths`): no commit of the task may touch them.
 pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<String>, String> {
     let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) else {
-        return Err("il task non ha un branch: fai prima claim".into());
+        return Err("the task has no branch: claim it first".into());
     };
     let path = worktree_path(repo, &task.id);
     let mut warnings = Vec::new();
@@ -195,7 +195,7 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
         let dirty = dirty_files(&path)?;
         if !dirty.is_empty() {
             return Err(format!(
-                "modifiche non committate nel worktree ({}): committale o annullale, poi ripeti task done",
+                "uncommitted changes in the worktree ({}): commit or discard them, then repeat task done",
                 dirty.join(", ")
             ));
         }
@@ -203,11 +203,11 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
     let range = format!("{fp}..{branch}");
     let count: u64 = repo::git(&repo.root, &["rev-list", "--count", &range])?.parse().unwrap_or(0);
     if count == 0 {
-        return Err(format!("nessun commit su {branch} dopo il fork point: committa il lavoro prima di task done"));
+        return Err(format!("no commit on {branch} after the fork point: commit the work before task done"));
     }
     let files: Vec<String> =
         repo::git(&repo.root, &["diff", "--name-only", fp, branch])?.lines().map(String::from).collect();
-    // Tutti i file toccati da qualsiasi commit: un segreto aggiunto e poi tolto resta nella storia.
+    // All files touched by any commit: a secret added and then removed stays in the history.
     let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
     let mut secrets: Vec<&str> =
         touched.lines().filter(|f| !f.is_empty() && deny.iter().any(|p| glob_match(p, f))).collect();
@@ -215,21 +215,22 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
     secrets.dedup();
     if !secrets.is_empty() {
         return Err(format!(
-            "i commit toccano file protetti da deny_paths ({}): riscrivi i commit del branch senza quei file",
+            "commits touch files protected by deny_paths ({}): rewrite the branch commits without those files",
             secrets.join(", ")
         ));
     }
     let outside = out_of_scope(&files, &task.paths);
     if !outside.is_empty() {
         return Err(format!(
-            "file fuori dallo scope del task ({}): ammessi solo {}. Riporta quei file allo stato del fork point oppure chiedi all'utente di allargare lo scope",
+            "files outside the task scope ({}): only {} allowed. Restore those files to the fork point state or ask the user to widen the scope",
             outside.join(", "),
             task.paths.join(", ")
         ));
     }
-    // Identità: tutti i commit a nome dell'utente, senza co-autori AI.
-    let expected = repo::git(&repo.root, &["config", "user.email"])
-        .map_err(|_| "user.email non configurata nel repository: AgentMesh non inventa un'identità".to_string())?;
+    // Identity: all commits under the user's name, without AI co-authors.
+    let expected = repo::git(&repo.root, &["config", "user.email"]).map_err(|_| {
+        "user.email is not configured in the repository: AgentMesh does not invent an identity".to_string()
+    })?;
     let log = repo::git(&repo.root, &["log", "--format=%h%x09%ae%x09%ce", &range])?;
     let wrong: Vec<&str> = log
         .lines()
@@ -241,7 +242,7 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
         .collect();
     if !wrong.is_empty() {
         return Err(format!(
-            "commit con autore o committer diverso da {expected}: {}. I commit devono essere a nome dell'utente: rifalli senza impostare un'altra identità",
+            "commits with author or committer different from {expected}: {}. Commits must be under the user's name: redo them without setting another identity",
             wrong.join(", ")
         ));
     }
@@ -256,7 +257,7 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
         .collect();
     if !with_coauthor.is_empty() {
         return Err(format!(
-            "commit con trailer Co-authored-by: {}. I commit sono solo a nome dell'utente: togli il trailer (git commit --amend o rebase) e usa solo AgentMesh-Agent",
+            "commits with a Co-authored-by trailer: {}. Commits are under the user's name only: remove the trailer (git commit --amend or rebase) and use only AgentMesh-Agent",
             with_coauthor.join(", ")
         ));
     }
@@ -267,13 +268,15 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
         .map(|l| l.split('\t').next().unwrap_or(""))
         .collect();
     if !untagged.is_empty() {
-        warnings.push(format!("commit senza trailer AgentMesh-Agent: {}", untagged.join(", ")));
+        warnings.push(format!("commits without an AgentMesh-Agent trailer: {}", untagged.join(", ")));
     }
-    warnings.insert(0, format!("{count} commit, {} file", files.len()));
+    let n = files.len();
+    let plural = |k: usize| if k == 1 { "" } else { "s" };
+    warnings.insert(0, format!("{count} commit{}, {n} file{}", plural(count as usize), plural(n)));
     Ok(warnings)
 }
 
-/// Rimuove il worktree solo se non ha modifiche non committate. Il branch resta.
+/// Removes the worktree only if it has no uncommitted changes. The branch stays.
 pub fn remove_worktree(repo: &Repo, id: &str) -> Result<(), String> {
     let path = worktree_path(repo, id);
     if !path.exists() {
@@ -281,11 +284,7 @@ pub fn remove_worktree(repo: &Repo, id: &str) -> Result<(), String> {
     }
     let dirty = dirty_files(&path)?;
     if !dirty.is_empty() {
-        return Err(format!(
-            "worktree {} non rimosso: modifiche non committate ({})",
-            path.display(),
-            dirty.join(", ")
-        ));
+        return Err(format!("worktree {} not removed: uncommitted changes ({})", path.display(), dirty.join(", ")));
     }
     repo::git(&repo.root, &["worktree", "remove", &git_path(&path)]).map(|_| ())
 }

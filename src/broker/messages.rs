@@ -1,4 +1,4 @@
-//! Messaggi: pubblicazione (`say`) e lettura dello stream (`inbox`, anche in long-poll).
+//! Messages: publishing (`say`) and reading the stream (`inbox`, also as long-poll).
 
 use super::{KEEPALIVE, MAX_WAIT_S, Res, Shared, State, Who, err, io_err};
 use crate::log::LogView;
@@ -14,7 +14,7 @@ fn valid_room(room: &str) -> bool {
         && room.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Legge un evento dal log per seq (fuori dal lock).
+/// Read an event from the log by seq (outside the lock).
 fn read_event(view: &LogView, seq: u64) -> Option<Envelope> {
     let mut found = None;
     let _ = view.forward(seq, |e| {
@@ -29,29 +29,29 @@ fn read_event(view: &LogView, seq: u64) -> Option<Envelope> {
 pub(super) fn say(shared: &Shared, who: &Who, req: &Value) -> Res {
     let text = req["text"].as_str().unwrap_or("").trim_end();
     if text.trim().is_empty() {
-        return Err(err("empty_text", "messaggio vuoto"));
+        return Err(err("empty_text", "empty message"));
     }
     if text.len() > MAX_TEXT {
         return Err(err(
             "too_large",
-            format!("messaggio di {} byte, il limite è {MAX_TEXT}: per contenuti grandi passa un path", text.len()),
+            format!("message of {} bytes, the limit is {MAX_TEXT}: for large content pass a path", text.len()),
         ));
     }
     let room = req["room"].as_str().unwrap_or(GENERAL).to_string();
     if !valid_room(&room) {
-        return Err(err("bad_room", format!("stanza non valida: '{room}'")));
+        return Err(err("bad_room", format!("invalid room: '{room}'")));
     }
     let client_ref = req["client_ref"].as_str().map(String::from);
     let from = who.name().to_string();
 
-    // Il messaggio a cui si risponde si legge fuori dal lock: è immutabile.
+    // The message being replied to is read outside the lock: it is immutable.
     let parent = match req["reply_to"].as_str() {
         None => None,
         Some(id) => {
-            let seq = model::parse_msg_id(id).ok_or_else(|| err("bad_reply_to", format!("id non valido: '{id}'")))?;
+            let seq = model::parse_msg_id(id).ok_or_else(|| err("bad_reply_to", format!("invalid id: '{id}'")))?;
             let view = State::lock(shared).log.view();
             let p =
-                read_event(&view, seq).ok_or_else(|| err("unknown_message", format!("messaggio {id} inesistente")))?;
+                read_event(&view, seq).ok_or_else(|| err("unknown_message", format!("message {id} does not exist")))?;
             Some(p)
         }
     };
@@ -94,7 +94,7 @@ pub(super) fn say(shared: &Shared, who: &Who, req: &Value) -> Res {
             e.room = env.room.clone();
             e.to = vec![USER.into()];
             e.body = json!({"text": format!(
-                "catena di risposte troppo lunga (hop {hop} > {MAX_HOPS}): {id} di {f} è pubblicato ma non consegnato agli agenti"
+                "reply chain too long (hop {hop} > {MAX_HOPS}): {id} from {f} is published but not delivered to agents"
             )});
         })
         .map_err(io_err)?;
@@ -102,7 +102,7 @@ pub(super) fn say(shared: &Shared, who: &Who, req: &Value) -> Res {
     Ok(json!({"id": env.id, "seq": env.seq, "to": env.to, "hop": env.hop, "suppressed": suppressed}))
 }
 
-/// Cosa vede un lettore: l'agente il proprio stream, l'utente tutto.
+/// What a reader sees: an agent its own stream, the user everything.
 fn visible(who: &Who, subs: &[Subscription], e: &Envelope) -> bool {
     match who {
         Who::User => true,
@@ -116,12 +116,12 @@ fn with_to_me(e: &Envelope, me: &str) -> Value {
     v
 }
 
-/// `pipe` serve solo al keepalive durante un'attesa: chi legge senza attendere passa None.
+/// `pipe` is only for the keepalive while waiting: whoever reads without waiting passes None.
 pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>) -> Res {
     let limit = req["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
     let me = who.name().to_string();
 
-    // Storico: messaggi precedenti a before_seq, senza toccare il cursore.
+    // History: messages before before_seq, without touching the cursor.
     if let Some(before) = req["before_seq"].as_u64() {
         let room = req["room"].as_str().map(String::from);
         let view = State::lock(shared).log.view();
@@ -129,9 +129,9 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>
             .backward(before, limit, |e| {
                 let is_msg = matches!(e.kind.as_str(), "chat" | "system");
                 match &room {
-                    // Una stanza precisa: solo i suoi messaggi.
+                    // A specific room: only its messages.
                     Some(r) => is_msg && e.room.as_ref() == Some(r),
-                    // Senza stanza: l'utente vede tutto, un agente i messaggi di tutte le stanze.
+                    // No room: the user sees everything, an agent the messages of all rooms.
                     None => matches!(who, Who::User) || is_msg,
                 }
             })
@@ -182,7 +182,7 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>
         if !msgs.is_empty() || Instant::now() >= deadline {
             break;
         }
-        // Niente di nuovo: si dorme finché arriva un evento o scade l'attesa.
+        // Nothing new: sleep until an event arrives or the wait expires.
         let mut st = State::lock(shared);
         while st.log.last_seq() <= scanned && !st.stopping {
             let now = Instant::now();
@@ -194,7 +194,7 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>
             st = g;
             if t.timed_out() && st.log.last_seq() <= scanned && Instant::now() < deadline {
                 drop(st);
-                // Keepalive: se il client è sparito la scrittura fallisce e si chiude.
+                // Keepalive: if the client is gone the write fails and we stop.
                 if let Some(mut w) = pipe {
                     w.write_all(b"\n").map_err(|e| err("io_error", e.to_string()))?;
                 }

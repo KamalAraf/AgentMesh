@@ -1,5 +1,5 @@
-//! Ruoli degli agenti: un tag per agente e un file `.agentmesh/roles/<nome>.md` facoltativo
-//! con regole e memoria. Il broker tiene solo il nome; i file si leggono a richiesta, fuori dal lock.
+//! Agent roles: one tag per agent and an optional `.agentmesh/roles/<name>.md` file
+//! with rules and memory. The broker keeps only the name; files are read on demand, outside the lock.
 
 use super::{ApiError, Res, Shared, State, Who, err, io_err};
 use crate::model::{self, GENERAL, MAX_TEXT, USER};
@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Limite di una riga di memoria.
+/// Limit of one memory line.
 const MAX_NOTE: usize = 2000;
-/// Quanto si legge di ogni file per la descrizione in `list`.
+/// How much of each file is read for the description in `list`.
 const HEAD: u64 = 4096;
 
 pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
@@ -18,10 +18,12 @@ pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
         "show" => show(shared, who, req),
         "set" => set(shared, who, req),
         "note" => note(shared, who, req),
-        "add" | "rm" if !matches!(who, Who::User) => Err(err("forbidden", "creare e togliere ruoli è dell'utente")),
+        "add" | "rm" if !matches!(who, Who::User) => {
+            Err(err("forbidden", "creating and removing roles is for the user"))
+        }
         "add" => add(shared, req),
         "rm" => rm(shared, req),
-        a => Err(err("bad_action", format!("azione sconosciuta: '{a}' (list, show, set, note, add, rm)"))),
+        a => Err(err("bad_action", format!("unknown action: '{a}' (list, show, set, note, add, rm)"))),
     }
 }
 
@@ -33,22 +35,22 @@ fn path(shared: &Shared, name: &str) -> PathBuf {
     dir(shared).join(format!("{name}.md"))
 }
 
-/// Esiste un ruolo con questo nome? (per la registrazione degli agenti)
+/// Does a role with this name exist? (for agent registration)
 pub(super) fn exists(shared: &Shared, name: &str) -> bool {
     model::validate_agent_id(name).is_ok() && path(shared, name).is_file()
 }
 
-/// Il nome passato deve essere un nome di ruolo valido: niente path traversal nel file.
+/// The given name must be a valid role name: no path traversal in the file.
 fn named<'a>(req: &'a Value, field: &str) -> Result<Option<&'a str>, ApiError> {
     match req[field].as_str().filter(|s| !s.is_empty()) {
         None => Ok(None),
-        Some(n) => model::validate_agent_id(n)
-            .map(|_| Some(n))
-            .map_err(|_| err("bad_role", format!("ruolo non valido: '{n}'"))),
+        Some(n) => {
+            model::validate_agent_id(n).map(|_| Some(n)).map_err(|_| err("bad_role", format!("invalid role: '{n}'")))
+        }
     }
 }
 
-/// Il ruolo richiesto, o quello di chi chiama.
+/// The requested role, or the caller's own.
 fn target(shared: &Shared, who: &Who, req: &Value) -> Result<String, ApiError> {
     if let Some(n) = named(req, "name")? {
         return Ok(n.to_string());
@@ -57,7 +59,7 @@ fn target(shared: &Shared, who: &Who, req: &Value) -> Result<String, ApiError> {
         Who::Agent(a) => State::lock(shared).agents.get(a).and_then(|x| x.role.clone()),
         Who::User => None,
     };
-    own.ok_or_else(|| err("no_role", "nessun ruolo indicato e chi chiama non ne ha uno"))
+    own.ok_or_else(|| err("no_role", "no role given and the caller has none"))
 }
 
 pub(super) fn holders(st: &State, name: &str) -> Vec<String> {
@@ -80,7 +82,7 @@ fn list(shared: &Shared) -> Res {
             }
         }
     }
-    // Ruoli assegnati il cui file non c'è più (cancellato a mano).
+    // Assigned roles whose file is gone (deleted by hand).
     for (_, r) in &assigned {
         if !roles.iter().any(|(n, _)| n == r) {
             roles.push((r.clone(), json!({"name": r, "description": "", "missing": true})));
@@ -97,7 +99,7 @@ fn list(shared: &Shared) -> Res {
     Ok(json!({"roles": roles}))
 }
 
-/// Prima riga di testo del file che non sia un titolo o un commento.
+/// First line of text in the file that is not a heading or a comment.
 fn description(p: &Path) -> String {
     let mut raw = Vec::new();
     if let Ok(f) = std::fs::File::open(p) {
@@ -105,8 +107,8 @@ fn description(p: &Path) -> String {
     }
     let cut = raw.len() > HEAD as usize;
     raw.truncate(HEAD as usize);
-    // Se il limite ha tagliato il file, l'ultimo carattere può essere a metà: quei byte si scartano.
-    // Ogni altro byte invalido (file non UTF-8) diventa U+FFFD.
+    // If the limit cut the file, the last character may be partial: those bytes are discarded.
+    // Any other invalid byte (non-UTF-8 file) becomes U+FFFD.
     let mut head = String::new();
     let mut chunks = raw.utf8_chunks().peekable();
     while let Some(c) = chunks.next() {
@@ -119,7 +121,7 @@ fn description(p: &Path) -> String {
     line.unwrap_or("").chars().take(120).collect()
 }
 
-/// Taglia a `max` byte senza spezzare un carattere UTF-8.
+/// Cut to `max` bytes without splitting a UTF-8 character.
 fn truncate(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -139,19 +141,19 @@ fn add(shared: &Shared, req: &Value) -> Res {
         .filter(|d| !d.is_empty());
     let p = path(shared, name);
     let text = format!(
-        "# Ruolo: {name}\n\n{}\n\n## Regole\n<!-- Facoltativo: come lavora chi ha questo ruolo. -->\n\n\
-## Memoria\n<!-- Facoltativo: note aggiunte con `mesh_role note` / `agentmesh role note`. -->\n",
-        desc.as_deref().unwrap_or("(nessuna descrizione)")
+        "# Role: {name}\n\n{}\n\n## Rules\n<!-- Optional: how whoever has this role works. -->\n\n\
+## Memory\n<!-- Optional: notes added with `mesh_role note` / `agentmesh role note`. -->\n",
+        desc.as_deref().unwrap_or("(no description)")
     );
     {
-        // Validazione e creazione sotto il lock con cui `register` controlla i ruoli: un agente
-        // non può nascere con lo stesso nome nel mezzo. Sono pochi syscall su un file piccolo.
+        // Validation and creation under the lock `register` uses to check roles: an agent
+        // cannot be created with the same name in between. It is a few syscalls on a small file.
         let st = State::lock(shared);
         model::validate_role(name, &st.agent_ids()).map_err(|m| err("bad_role", m))?;
         std::fs::create_dir_all(dir(shared)).map_err(|e| fs_err(&dir(shared), e))?;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                err("role_exists", format!("il ruolo '{name}' esiste già ({})", p.display()))
+                err("role_exists", format!("the role '{name}' already exists ({})", p.display()))
             } else {
                 fs_err(&p, e)
             }
@@ -159,7 +161,7 @@ fn add(shared: &Shared, req: &Value) -> Res {
         f.write_all(text.as_bytes()).map_err(|e| fs_err(&p, e))?;
         drop(st);
     }
-    // Il primo ruolo di un progetto con il vecchio blocco: i ruoli vanno condivisi con git.
+    // The first role of a project with the old block: roles must be shared with git.
     let gitignore = crate::repo::version_roles(&shared.repo).map_err(|m| err("io_error", m))?;
     Ok(json!({"name": name, "path": p.display().to_string(), "gitignore_updated": gitignore}))
 }
@@ -172,7 +174,7 @@ fn show(shared: &Shared, who: &Who, req: &Value) -> Res {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(err(
                 "unknown_role",
-                format!("il ruolo '{name}' non esiste (crealo con `agentmesh role add {name}`)"),
+                format!("the role '{name}' does not exist (create it with `agentmesh role add {name}`)"),
             ));
         }
         Err(e) => return Err(fs_err(&p, e)),
@@ -188,23 +190,26 @@ fn show(shared: &Shared, who: &Who, req: &Value) -> Res {
 fn set(shared: &Shared, who: &Who, req: &Value) -> Res {
     let agent = match (who, req["agent"].as_str().filter(|s| !s.is_empty())) {
         (Who::Agent(me), Some(a)) if a != me => {
-            return Err(err("forbidden", "un agente può cambiare solo il proprio ruolo"));
+            return Err(err("forbidden", "an agent can only change its own role"));
         }
         (Who::Agent(me), _) => me.clone(),
         (Who::User, Some(a)) => a.to_string(),
-        (Who::User, None) => return Err(err("bad_request", "indica l'agente")),
+        (Who::User, None) => return Err(err("bad_request", "specify the agent")),
     };
     let role = named(req, "name")?.map(String::from);
-    // Controllo del file sotto il lock: `rm` cancella sotto lo stesso lock, quindi un set
-    // concorrente non può assegnare un ruolo appena tolto. È una sola stat.
+    // File check under the lock: `rm` deletes under the same lock, so a concurrent set
+    // cannot assign a role that was just removed. It is a single stat.
     let mut st = State::lock(shared);
     if let Some(r) = &role
         && !path(shared, r).is_file()
     {
-        return Err(err("unknown_role", format!("il ruolo '{r}' non esiste (crealo con `agentmesh role add {r}`)")));
+        return Err(err(
+            "unknown_role",
+            format!("the role '{r}' does not exist (create it with `agentmesh role add {r}`)"),
+        ));
     }
     let current =
-        st.agents.get(&agent).ok_or_else(|| err("unknown_agent", format!("agente '{agent}' non registrato")))?;
+        st.agents.get(&agent).ok_or_else(|| err("unknown_agent", format!("agent '{agent}' not registered")))?;
     if current.role == role {
         return Ok(json!({"agent": agent, "role": role}));
     }
@@ -232,21 +237,21 @@ fn note(shared: &Shared, who: &Who, req: &Value) -> Res {
     if let Who::Agent(a) = who
         && !holders(&State::lock(shared), &name).iter().any(|h| h == a)
     {
-        return Err(err("forbidden", format!("puoi scrivere solo nella memoria del tuo ruolo, non di '{name}'")));
+        return Err(err("forbidden", format!("you can only write to the memory of your own role, not '{name}'")));
     }
     let text = clean(req["text"].as_str().unwrap_or(""), MAX_NOTE);
     if text.is_empty() {
-        return Err(err("empty_text", "nota vuota"));
+        return Err(err("empty_text", "empty note"));
     }
     let p = path(shared, &name);
     let mut f = std::fs::OpenOptions::new().read(true).append(true).open(&p).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            err("unknown_role", format!("il ruolo '{name}' non esiste"))
+            err("unknown_role", format!("the role '{name}' does not exist"))
         } else {
             fs_err(&p, e)
         }
     })?;
-    // Un file modificato a mano può non finire con un a capo: la nota resta una riga sua.
+    // A hand-edited file may not end with a newline: the note stays on its own line.
     let sep = if ends_with_newline(&mut f).map_err(|e| fs_err(&p, e))? { "" } else { "\n" };
     let date = &model::now_rfc3339()[..10];
     f.write_all(format!("{sep}- {date} {}: {text}\n", who.name()).as_bytes()).map_err(|e| fs_err(&p, e))?;
@@ -254,12 +259,12 @@ fn note(shared: &Shared, who: &Who, req: &Value) -> Res {
 }
 
 fn rm(shared: &Shared, req: &Value) -> Res {
-    let name = named(req, "name")?.ok_or_else(|| err("bad_request", "indica il ruolo"))?.to_string();
+    let name = named(req, "name")?.ok_or_else(|| err("bad_request", "specify the role"))?.to_string();
     let p = path(shared, &name);
     let mut st = State::lock(shared);
     let cleared = holders(&st, &name);
     if cleared.is_empty() && !p.exists() {
-        return Err(err("unknown_role", format!("il ruolo '{name}' non esiste")));
+        return Err(err("unknown_role", format!("the role '{name}' does not exist")));
     }
     for a in &cleared {
         record(&mut st, shared, USER, a, None)?;
@@ -271,7 +276,7 @@ fn rm(shared: &Shared, req: &Value) -> Res {
     Ok(json!({"name": name, "cleared": cleared}))
 }
 
-/// Il file è vuoto o finisce con `\n`? Legge solo l'ultimo byte.
+/// Is the file empty or does it end with `\n`? Reads only the last byte.
 fn ends_with_newline(f: &mut std::fs::File) -> std::io::Result<bool> {
     use std::io::{Seek, SeekFrom};
     if f.metadata()?.len() == 0 {
@@ -287,7 +292,7 @@ fn fs_err(p: &Path, e: std::io::Error) -> ApiError {
     err("io_error", format!("{}: {e}", p.display()))
 }
 
-/// Una riga sola: newline e caratteri di controllo diventano spazi, al massimo `max` byte.
+/// A single line: newlines and control characters become spaces, at most `max` bytes.
 fn clean(s: &str, max: usize) -> String {
     let one: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     truncate(one.trim(), max).trim_end().to_string()

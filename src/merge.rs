@@ -1,5 +1,5 @@
-//! Integrazione cumulativa: ordine dei task, simulazione con merge-tree + commit-tree (solo
-//! oggetti git, nessun checkout) e applicazione fast-forward del risultato.
+//! Cumulative merge: task order, simulation with merge-tree + commit-tree (git objects
+//! only, no checkout) and fast-forward application of the result.
 
 use crate::repo;
 use serde::{Deserialize, Serialize};
@@ -9,18 +9,18 @@ use std::process::Command;
 
 pub const PREVIEW_REF: &str = "refs/agentmesh/preview";
 
-/// Un preview riuscito: cosa è stato unito e da quali commit. Serve a `merge apply` per
-/// verificare che nulla sia cambiato dopo la simulazione.
+/// A successful preview: what was merged and from which commits. Used by `merge apply` to
+/// verify that nothing changed after the simulation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Preview {
     pub base: String,
     pub base_commit: String,
     pub head: String,
-    /// (id del task unito, branch, commit del branch al momento del preview)
+    /// (id of the merged task, branch, branch commit at preview time)
     pub steps: Vec<(String, String, String)>,
 }
 
-/// Un passo della simulazione.
+/// One step of the simulation.
 pub struct Step {
     pub task: String,
     pub branch: String,
@@ -32,7 +32,7 @@ pub enum Simulation {
         head: String,
         heads: Vec<String>,
     },
-    /// Il passo `index` va in conflitto su `files`; `parent` è l'ultimo commit pulito.
+    /// Step `index` conflicts on `files`; `parent` is the last clean commit.
     Conflict {
         index: usize,
         parent: String,
@@ -40,7 +40,7 @@ pub enum Simulation {
     },
 }
 
-/// Ordine topologico su `depends_on` (solo tra i task dati), a parità per numero.
+/// Topological order on `depends_on` (only among the given tasks), ties broken by number.
 pub fn order(deps: &BTreeMap<u64, Vec<u64>>) -> Result<Vec<u64>, String> {
     let mut pending: BTreeMap<u64, BTreeSet<u64>> =
         deps.iter().map(|(n, d)| (*n, d.iter().copied().filter(|x| deps.contains_key(x)).collect())).collect();
@@ -54,23 +54,24 @@ pub fn order(deps: &BTreeMap<u64, Vec<u64>>) -> Result<Vec<u64>, String> {
     }
     if !pending.is_empty() {
         let ids: Vec<String> = pending.keys().map(|n| format!("task-{n}")).collect();
-        return Err(format!("dipendenze circolari tra {}", ids.join(", ")));
+        return Err(format!("circular dependencies among {}", ids.join(", ")));
     }
     Ok(out)
 }
 
-/// AgentMesh non inventa un'identità: i merge commit usano quella del repository.
+/// AgentMesh does not invent an identity: merge commits use the repository's.
 pub fn require_identity(root: &Path) -> Result<(), String> {
     for key in ["user.name", "user.email"] {
-        repo::git(root, &["config", key])
-            .map_err(|_| format!("{key} non configurato nel repository: impostalo (git config {key} ...) e ripeti"))?;
+        repo::git(root, &["config", key]).map_err(|_| {
+            format!("{key} is not configured in the repository: set it (git config {key} ...) and retry")
+        })?;
     }
     Ok(())
 }
 
 pub fn rev_parse(root: &Path, rev: &str) -> Result<String, String> {
     repo::git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
-        .map_err(|_| format!("'{rev}' non trovato"))
+        .map_err(|_| format!("'{rev}' not found"))
 }
 
 pub fn delete_preview(root: &Path) {
@@ -81,13 +82,13 @@ pub fn set_preview(root: &Path, commit: &str) -> Result<(), String> {
     repo::git(root, &["update-ref", PREVIEW_REF, commit]).map(|_| ())
 }
 
-/// `git merge-tree --write-tree`: Ok(tree) se pulito, Err(file in conflitto) altrimenti.
+/// `git merge-tree --write-tree`: Ok(tree) if clean, Err(conflicting files) otherwise.
 fn merge_tree(root: &Path, ours: &str, theirs: &str) -> Result<Result<String, Vec<String>>, String> {
     let out = Command::new("git")
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs])
         .current_dir(root)
         .output()
-        .map_err(|e| format!("impossibile eseguire git: {e}"))?;
+        .map_err(|e| format!("cannot run git: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut lines = stdout.lines();
     let tree = lines.next().unwrap_or("").to_string();
@@ -98,7 +99,7 @@ fn merge_tree(root: &Path, ours: &str, theirs: &str) -> Result<Result<String, Ve
     }
 }
 
-/// Simula l'integrazione cumulativa a partire da `base_commit`. Scrive solo oggetti git.
+/// Simulates the cumulative merge starting from `base_commit`. Writes only git objects.
 pub fn simulate(root: &Path, base_commit: &str, steps: &[Step]) -> Result<Simulation, String> {
     let mut parent = base_commit.to_string();
     let mut heads = Vec::with_capacity(steps.len());

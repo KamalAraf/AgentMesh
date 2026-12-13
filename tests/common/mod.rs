@@ -1,5 +1,5 @@
-//! Infrastruttura comune ai test di integrazione: repository git temporanei e binario vero.
-#![allow(dead_code)] // ogni file di test usa solo una parte degli helper
+//! Shared infrastructure for the integration tests: temporary git repositories and the real binary.
+#![allow(dead_code)] // each test file uses only some of the helpers
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -8,8 +8,8 @@ use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 pub const EXE: &str = env!("CARGO_BIN_EXE_agentmesh");
 
-/// Repository git temporaneo; alla fine ferma sempre il broker (anche se il test fallisce),
-/// altrimenti l'eseguibile resterebbe in uso e la build successiva fallirebbe.
+/// Temporary git repository; at the end it always stops the broker (even if the test fails),
+/// otherwise the executable would stay in use and the next build would fail.
 pub struct TestRepo {
     pub dir: PathBuf,
 }
@@ -41,12 +41,12 @@ impl TestRepo {
         self.run_in(&self.dir, args)
     }
 
-    /// Esegue e pretende successo; restituisce stdout.
+    /// Runs and expects success; returns stdout.
     pub fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
         assert!(
             out.status.success(),
-            "{args:?} fallito: {}{}",
+            "{args:?} failed: {}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -83,7 +83,7 @@ pub fn seqs(v: &Value) -> Vec<u64> {
     v["messages"].as_array().unwrap().iter().map(|m| m["seq"].as_u64().unwrap()).collect()
 }
 
-/// Sessione MCP completa su stdio, come la farebbe un client AI.
+/// Full MCP session over stdio, the way an AI client would run it.
 pub fn mcp_session(r: &TestRepo, agent: &str, lines: &[Value]) -> Vec<Value> {
     use std::io::Write;
     let mut child = Command::new(EXE)
@@ -103,10 +103,10 @@ pub fn mcp_session(r: &TestRepo, agent: &str, lines: &[Value]) -> Vec<Value> {
 }
 
 impl TestRepo {
-    /// Esegue e pretende un fallimento; restituisce stderr (contiene il codice d'errore dell'API).
+    /// Runs and expects a failure; returns stderr (it contains the API error code).
     pub fn err(&self, args: &[&str]) -> String {
         let out = self.run(args);
-        assert!(!out.status.success(), "{args:?} doveva fallire: {}", String::from_utf8_lossy(&out.stdout));
+        assert!(!out.status.success(), "{args:?} should have failed: {}", String::from_utf8_lossy(&out.stdout));
         String::from_utf8_lossy(&out.stderr).to_string()
     }
 
@@ -115,14 +115,14 @@ impl TestRepo {
     }
 }
 
-/// git nella cartella indicata; pretende successo e restituisce stdout senza spazi finali.
+/// git in the given folder; expects success and returns stdout without trailing whitespace.
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
-/// Scrive un file (creando le cartelle) e lo committa con il messaggio dato.
+/// Writes a file (creating the folders) and commits it with the given message.
 pub fn commit_file(dir: &Path, file: &str, content: &str, message: &str) {
     let path = dir.join(file);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -131,7 +131,7 @@ pub fn commit_file(dir: &Path, file: &str, content: &str, message: &str) {
     git(dir, &["commit", "-q", "-m", message]);
 }
 
-/// Bridge MCP vivo, con l'id assegnato dal broker per `provider`.
+/// Live MCP bridge, with the id the broker assigned for `provider`.
 pub struct Bridge {
     child: Child,
     out: BufReader<ChildStdout>,
@@ -164,12 +164,12 @@ impl Bridge {
         serde_json::from_str(&resp).unwrap()
     }
 
-    /// Il proprio id, da `mesh_agents` (riga marcata "sei tu").
+    /// Own id, from `mesh_agents` (the line marked "you").
     pub fn whoami(&mut self) -> String {
         self.whoami_in(Value::Null)
     }
 
-    /// Come `whoami`, per la sessione del client indicata in `_meta` (server condiviso di OpenCode).
+    /// Like `whoami`, for the client session given in `_meta` (OpenCode's shared server).
     pub fn whoami_in(&mut self, session: Value) -> String {
         let mut params = json!({"name": "mesh_agents", "arguments": {}});
         if !session.is_null() {
@@ -177,7 +177,7 @@ impl Bridge {
         }
         let v = self.request("tools/call", params);
         let text = v["result"]["content"][0]["text"].as_str().unwrap().to_string();
-        let line = text.lines().find(|l| l.contains("sei tu")).unwrap_or_else(|| panic!("{text}"));
+        let line = text.lines().find(|l| l.contains("<- you")).unwrap_or_else(|| panic!("{text}"));
         line.split_whitespace().next().unwrap().trim_start_matches('-').to_string()
     }
 

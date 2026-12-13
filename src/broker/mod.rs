@@ -1,8 +1,8 @@
-//! Il broker: postino con registro. Valida, registra e consegna; non decide nulla.
+//! The broker: a mail carrier with a ledger. It validates, records and delivers; it decides nothing.
 //!
-//! Ogni connessione è richiesta/risposta: su una pipe sincrona di Windows una ReadFile
-//! bloccata bloccherebbe anche le WriteFile di altri thread sullo stesso handle.
-//! I messaggi live arrivano con long-poll (`inbox` con `wait_s`) su una Condvar: zero CPU.
+//! Every connection is request/response: on a synchronous Windows pipe a blocked ReadFile
+//! would also block the WriteFile calls of other threads on the same handle.
+//! Live messages arrive by long-poll (`inbox` with `wait_s`) on a Condvar: zero CPU.
 
 mod admin;
 mod merge;
@@ -27,18 +27,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Durante un long-poll, ogni KEEPALIVE si scrive una riga vuota: scopre i client spariti.
+/// During a long-poll, an empty line is written every KEEPALIVE: it detects clients that are gone.
 const KEEPALIVE: Duration = Duration::from_secs(10);
 const MAX_WAIT_S: u64 = 120;
 const SNAPSHOT_EVERY: u32 = 100;
-/// Coppie (mittente, client_ref) ricordate per la deduplica: i reinvii arrivano subito, quindi bastano le ultime.
+/// (sender, client_ref) pairs remembered for deduplication: resends arrive right away, so the latest are enough.
 const DEDUP_CAP: usize = 4096;
 
 #[derive(Debug, Clone)]
 struct Agent {
     provider: String,
     subs: Vec<Subscription>,
-    /// Ruolo (tag) scelto dall'agente o dall'utente; il suo file si legge solo a richiesta.
+    /// Role (tag) chosen by the agent or the user; its file is read only on request.
     role: Option<String>,
 }
 
@@ -47,7 +47,7 @@ struct Session {
     pid: u64,
 }
 
-/// Parte dello stato salvata in state.json (il resto si ricostruisce dal log).
+/// Part of the state saved in state.json (the rest is rebuilt from the log).
 #[derive(Serialize, Deserialize, Default)]
 struct Persisted {
     session_id: String,
@@ -55,7 +55,7 @@ struct Persisted {
     base: Option<String>,
     #[serde(default)]
     cursors: BTreeMap<String, u64>,
-    /// Ultimo `merge preview` riuscito, ancora applicabile.
+    /// Last successful `merge preview`, still applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview: Option<crate::merge::Preview>,
 }
@@ -68,21 +68,21 @@ struct State {
     sessions: HashMap<String, Session>,
     dedup: HashMap<(String, String), u64>,
     dedup_order: VecDeque<(String, String)>,
-    /// Task per numero (ordine naturale: task-2 prima di task-10). Cambia solo tramite eventi.
+    /// Tasks by number (natural order: task-2 before task-10). Changes only through events.
     tasks: BTreeMap<u64, Task>,
     since_snapshot: u32,
     stopping: bool,
-    /// `stop --drain` in corso: niente nuovi claim né retry.
+    /// `stop --drain` in progress: no new claims or retries.
     draining: bool,
-    /// Worker headless vivi, per task.
+    /// Live headless workers, per task.
     workers: HashMap<String, workers::Worker>,
-    /// Id assegnati da `agent_auto` in attesa che il bridge apra la sessione.
+    /// Ids assigned by `agent_auto` waiting for the bridge to open the session.
     reserved: HashMap<String, Instant>,
-    /// Aiutanti headless creati con `task spawn`: il loro worker è quello della loro CLI.
+    /// Headless helpers created with `task spawn`: their worker is the one of their CLI.
     spawned: HashSet<String>,
-    /// CLI che hanno già esaurito limiti o crediti su un task: il failover non le riprova.
+    /// CLIs that already ran out of limits or credits on a task: failover does not retry them.
     exhausted: HashMap<String, Vec<String>>,
-    /// Dati del riassunto che il resto dello stato non tiene.
+    /// Summary data that the rest of the state does not keep.
     recent: summary::Recent,
     summary_every: u32,
 }
@@ -124,12 +124,12 @@ impl Who {
 
 impl State {
     fn lock(shared: &Shared) -> MutexGuard<'_, State> {
-        // Un panic in un altro thread non deve fermare il broker: lo stato resta coerente
-        // perché ogni modifica avviene dopo l'append riuscito sul log.
+        // A panic in another thread must not stop the broker: the state stays consistent
+        // because every change happens after a successful append to the log.
         shared.st.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Costruisce un evento con il prossimo seq, lo scrive e sveglia chi aspetta.
+    /// Builds an event with the next seq, writes it and wakes whoever is waiting.
     fn append(
         &mut self,
         shared: &Shared,
@@ -169,13 +169,13 @@ impl State {
         Ok(env)
     }
 
-    /// Aggiorna lo stato derivato da un evento (usato anche nel replay all'avvio).
+    /// Updates the state derived from an event (also used in the replay at startup).
     fn note_event(&mut self, env: &Envelope) {
         if env.kind == "task"
             && let Ok(task) = serde_json::from_value::<Task>(env.body["task"].clone())
         {
-            // Assegnatario e reviewer seguono la stanza del task da quando ne fanno parte.
-            // L'iscrizione resta anche dopo un release: chi ha lavorato al task ne segue il seguito.
+            // Assignee and reviewer follow the task room from when they join it.
+            // The subscription stays after a release: whoever worked on the task follows what comes next.
             for a in task.assignee.iter().chain(task.reviewer.iter()) {
                 if let Some(agent) = self.agents.get_mut(a)
                     && !agent.subs.iter().any(|s| s.room == task.id)
@@ -229,7 +229,7 @@ impl State {
         self.agents.keys().cloned().collect()
     }
 
-    /// Coppie (agente, ruolo) degli agenti che hanno un ruolo.
+    /// (agent, role) pairs of the agents that have a role.
     fn roles(&self) -> Vec<(String, String)> {
         self.agents.iter().filter_map(|(id, a)| Some((id.clone(), a.role.clone()?))).collect()
     }
@@ -242,16 +242,16 @@ fn write_atomic(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
 }
 
 fn io_err(e: io::Error) -> ApiError {
-    err("io_error", format!("scrittura del log fallita: {e}"))
+    err("io_error", format!("log write failed: {e}"))
 }
 
-/// Avvia il broker nel processo corrente e non ritorna finché non riceve `stop`.
+/// Starts the broker in the current process and does not return until it receives `stop`.
 pub fn run(repo: Repo) -> Result<(), String> {
     std::fs::create_dir_all(&repo.dir).map_err(|e| e.to_string())?;
     let sec = win::PipeSecurity::current_user_only().map_err(|e| e.to_string())?;
-    // Prima il lock (prima istanza della pipe), poi il log: due broker non aprono mai lo stesso log.
+    // Lock first (first pipe instance), then the log: two brokers never open the same log.
     let first = win::create_pipe_instance(&repo.pipe_name, &sec, true)
-        .map_err(|e| format!("broker già attivo per questo repository ({e})"))?;
+        .map_err(|e| format!("broker already running for this repository ({e})"))?;
 
     let mut persisted: Persisted =
         std::fs::read(repo.state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
@@ -264,7 +264,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
     let tokens: BTreeMap<String, String> =
         std::fs::read(repo.tokens_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
 
-    // Il replay ricostruisce agenti e dedup; i cursori vengono da state.json.
+    // The replay rebuilds agents and dedup; cursors come from state.json.
     let mut replay: Vec<Envelope> = Vec::new();
     let mut recent = summary::Recent::default();
     let log = EventLog::open(&repo.events_path(), |e| {
@@ -310,7 +310,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         let pid = std::process::id();
         st.append(&shared, "system", SYSTEM, |e| {
             e.room = Some(GENERAL.into());
-            e.body = json!({"text": format!("broker avviato (pid {pid})")});
+            e.body = json!({"text": format!("broker started (pid {pid})")});
         })
         .map_err(|e| e.to_string())?;
         st.save_snapshot(&repo);
@@ -321,10 +321,10 @@ pub fn run(repo: Repo) -> Result<(), String> {
     let mut pipe = first;
     loop {
         if let Err(e) = win::wait_for_client(&pipe) {
-            eprintln!("connessione fallita: {e}");
+            eprintln!("connection failed: {e}");
             continue;
         }
-        // Subito una nuova istanza, così i client successivi non trovano la pipe occupata.
+        // A new instance right away, so later clients do not find the pipe busy.
         let next = win::create_pipe_instance(&repo.pipe_name, &sec, false).map_err(|e| e.to_string())?;
         let conn_id = shared.next_conn.fetch_add(1, Ordering::Relaxed);
         let sh = Arc::clone(&shared);
@@ -366,7 +366,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
         let op = req["op"].as_str().unwrap_or("");
         let result = match (&who, op) {
             (None, "hello") => admin::hello(&shared, &req, conn, &mut who, &mut session_agent),
-            (None, _) => Err(err("hello_required", "la prima richiesta deve essere hello")),
+            (None, _) => Err(err("hello_required", "the first request must be hello")),
             (Some(w), "say") => messages::say(&shared, w, &req),
             (Some(w), "inbox") => messages::inbox(&shared, w, &req, Some(&pipe)),
             (Some(_), "agents") => Ok(admin::agents(&shared)),
@@ -388,9 +388,9 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
                 Err(e) => Err(e),
             },
             (Some(Who::Agent(_)), "add" | "agent_auto" | "stop" | "merge") => {
-                Err(err("forbidden", format!("'{op}' è riservato all'utente")))
+                Err(err("forbidden", format!("'{op}' is reserved to the user")))
             }
-            (Some(_), _) => Err(err("unknown_op", format!("operazione sconosciuta: '{op}'"))),
+            (Some(_), _) => Err(err("unknown_op", format!("unknown operation: '{op}'"))),
         };
         let resp = match result {
             Ok(mut v) => {
