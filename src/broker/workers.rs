@@ -61,12 +61,12 @@ pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<Strin
 
 fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Result<u32, String> {
     let wt = task::worktree_path(&shared.repo, &t.id);
-    // Unread messages go into the prompt and count as presented, as with mesh_inbox.
-    let unread = messages::inbox(shared, &Who::Agent(agent.into()), &json!({"limit": 50}), None)
+    // Unread messages go into the prompt; they are acked once the prompt was written (supervise).
+    let peek = messages::inbox(shared, &Who::Agent(agent.into()), &json!({"limit": 50, "peek": true}), None)
         .ok()
-        .filter(|v| v["messages"].as_array().is_some_and(|m| !m.is_empty()))
-        .map(|v| crate::mcp::format_messages(&v, agent))
-        .unwrap_or_default();
+        .filter(|v| v["messages"].as_array().is_some_and(|m| !m.is_empty()));
+    let ack = peek.as_ref().and_then(|v| v["cursor"].as_u64());
+    let unread = peek.map(|v| crate::mcp::format_messages(&v, agent)).unwrap_or_default();
     let role = State::lock(shared).agents.get(agent).and_then(|a| a.role.clone());
     let role_file = role.as_ref().map(|r| shared.repo.dir.join("roles").join(format!("{r}.md")));
     let role = role.as_deref().zip(role_file.as_deref());
@@ -82,7 +82,7 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     State::lock(shared).workers.insert(t.id.clone(), Worker { job: Arc::clone(&job), pid, agent: agent.to_string() });
     let sh = Arc::clone(shared);
     let (id, a, timeout) = (t.id.clone(), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
-    std::thread::spawn(move || supervise(sh, id, a, child, job, prompt, timeout, log_path));
+    std::thread::spawn(move || supervise(sh, id, a, child, job, (prompt, ack), timeout, log_path));
     Ok(pid)
 }
 
@@ -136,15 +136,22 @@ fn supervise(
     agent: String,
     mut child: Child,
     job: Arc<Job>,
-    prompt: String,
+    (prompt, ack): (String, Option<u64>),
     timeout: Duration,
     log: PathBuf,
 ) {
-    // In a thread: a large prompt must not block reading stdout.
-    let prompt_writer = child
-        .stdin
-        .take()
-        .map(|mut stdin| std::thread::spawn(move || stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())));
+    // In a thread: a large prompt must not block reading stdout. The messages in the prompt are
+    // acked as soon as it was written, so the running worker does not read them again.
+    let (sh, who) = (Arc::clone(&shared), Who::Agent(agent.clone()));
+    let prompt_writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
+            if let Some(up_to) = ack {
+                let _ = messages::ack(&sh, &who, &json!({"up_to": up_to}));
+            }
+            Ok(())
+        })
+    });
     let pid = child.id();
     let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
     let finished = win::wait_process(&child, timeout);
