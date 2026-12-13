@@ -128,6 +128,7 @@ fn roles_are_created_assigned_noted_and_removed() {
     user.ok(role("add", json!({"name": "empty"})));
     user.fails(json!({"op": "say", "text": "@empty are you there?"}), "bad_mention");
 
+    r.ok(&["summary"]); // the file is written with a throttle: reading the summary flushes it
     let summary = std::fs::read_to_string(r.dir.join(".agentmesh/AgentMesh-summary.md")).unwrap();
     assert!(summary.contains("- claude-1 (claude), role tester,"), "{summary}");
 
