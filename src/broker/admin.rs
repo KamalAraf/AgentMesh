@@ -81,6 +81,7 @@ pub(super) fn agents(shared: &Shared) -> Value {
                 "cursor": st.persisted.cursors.get(id),
                 "rooms": a.subs.iter().map(|s| s.room.clone()).collect::<Vec<_>>(),
                 "worker": workers::describe(shared, id, st.spawned.contains(id)),
+                "running": st.workers.iter().find(|(_, w)| w.agent == *id).map(|(task, _)| task),
             })
         })
         .collect();

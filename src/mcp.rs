@@ -429,6 +429,15 @@ impl Bridge {
                 let Some(text) = args["text"].as_str() else {
                     return (tool_result("missing parameter text".into(), true), None);
                 };
+                // Over the frame limit the broker drops the connection and the bridge would retry.
+                if text.len() > crate::model::MAX_TEXT {
+                    let msg = format!(
+                        "text too long: {} bytes, limit {}; write it to a file and give its path",
+                        text.len(),
+                        crate::model::MAX_TEXT
+                    );
+                    return (tool_result(msg, true), None);
+                }
                 let mut r = json!({"op": "say", "text": text});
                 for k in ["room", "reply_to"] {
                     if let Some(v) = args[k].as_str() {
@@ -560,12 +569,18 @@ fn format_agents(v: &Value, me: &str) -> String {
         .flatten()
         .map(|a| {
             let role = a["role"].as_str().map(|r| format!(" [{r}]")).unwrap_or_default();
+            let mut mode = a["worker"]["mode"].as_str().unwrap_or("?").to_string();
+            if let Some(t) = a["running"].as_str() {
+                mode += &format!(" running {t}");
+            }
+            let rooms: Vec<&str> = a["rooms"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             format!(
-                "{}{} ({}) {}{}",
+                "{}{} ({}) {}, {mode}, rooms {}{}",
                 a["id"].as_str().unwrap_or(""),
                 role,
                 a["provider"].as_str().unwrap_or(""),
                 if a["online"] == Value::Bool(true) { "online" } else { "offline" },
+                rooms.join(" "),
                 if a["id"].as_str() == Some(me) { " <- you" } else { "" }
             )
         })
