@@ -127,6 +127,72 @@ fn mentions_streams_receipts_and_dedup() {
 }
 
 #[test]
+fn role_cli_manages_role_files_and_assignments() {
+    let r = TestRepo::new("roles", true);
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+
+    let added = r.run(&["role", "add", "reviewer", "--desc", "Controlla le modifiche"]);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    assert!(
+        String::from_utf8_lossy(&added.stdout)
+            .contains("aggiunta a .gitignore la riga !.agentmesh/roles/ (ricordati di committarlo)")
+    );
+    assert!(r.json(&["role", "list"])["roles"][0]["name"] == "reviewer");
+    assert!(r.ok(&["role", "show", "reviewer"]).contains("Controlla le modifiche"));
+
+    r.ok(&["role", "set", "claude-1", "reviewer"]);
+    assert!(r.ok(&["inbox"]).contains("ha assunto il ruolo [reviewer]"));
+    assert!(r.ok(&["agents"]).contains("[reviewer]"));
+    r.ok(&["role", "note", "reviewer", "Verifica", "i", "test"]);
+    assert!(r.ok(&["role", "show", "reviewer"]).contains("Verifica i test"));
+    r.ok(&["role", "clear", "claude-1"]);
+    assert!(r.ok(&["agents"]).contains("claude-1"));
+    r.ok(&["role", "rm", "reviewer"]);
+    r.ok(&["stop"]);
+}
+
+#[test]
+fn mcp_bridge_applies_agentmesh_role_once() {
+    use std::io::Write;
+
+    let r = TestRepo::new("bridge-role", true);
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+    r.ok(&["role", "add", "reviewer"]);
+
+    let mut child = Command::new(EXE)
+        .args(["mcp", "--agent", "claude-1"])
+        .env("AGENTMESH_ROLE", "reviewer")
+        .current_dir(&r.dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mesh_agents", "arguments": {}}}),
+    ]
+    .iter()
+    .map(|v| format!("{v}\n"))
+    .collect::<String>();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let responses: Vec<Value> =
+        String::from_utf8_lossy(&output.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(responses.len(), 2);
+    assert!(responses[1]["result"]["content"][0]["text"].as_str().unwrap().contains("[reviewer]"));
+    let role_events = r
+        .events()
+        .into_iter()
+        .filter(|e| e["kind"] == "agent" && e["body"]["action"] == "role" && e["body"]["agent"] == "claude-1")
+        .count();
+    assert_eq!(role_events, 1);
+    r.ok(&["stop"]);
+}
+
+#[test]
 fn hop_limit_stops_agent_ping_pong() {
     let r = TestRepo::new("hops", true);
     r.start();
@@ -243,6 +309,7 @@ fn mcp_bridge_reads_and_replies() {
     let r = TestRepo::new("mcp", true);
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
+    r.ok(&["role", "add", "reviewer"]);
     let ask = r.json(&["say", "@claude-1 quanto fa 2+2?"])["id"].as_str().unwrap().to_string();
     let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let resp = mcp_session(
@@ -255,21 +322,27 @@ fn mcp_bridge_reads_and_replies() {
             call(3, "mesh_inbox", json!({})),
             call(4, "mesh_say", json!({"text": "4", "reply_to": ask})),
             json!({"jsonrpc": "2.0", "id": 5, "method": "boh"}),
+            call(6, "mesh_role", json!({"action": "set", "name": "reviewer"})),
+            call(7, "mesh_role", json!({"action": "list"})),
+            call(8, "mesh_agents", json!({})),
         ],
     );
-    assert_eq!(resp.len(), 5, "una risposta per richiesta, nessuna per la notifica: {resp:?}");
+    assert_eq!(resp.len(), 8, "una risposta per richiesta, nessuna per la notifica: {resp:?}");
     assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
     let tools: Vec<&str> =
         resp[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         tools,
-        ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_review", "mesh_summary", "mesh_agents"]
+        ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_review", "mesh_summary", "mesh_agents", "mesh_role"]
     );
     let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");
     assert_eq!(resp[3]["result"]["isError"], false);
     assert_eq!(resp[4]["error"]["code"], -32601);
+    assert_eq!(resp[5]["result"]["isError"], false);
+    assert!(resp[6]["result"]["content"][0]["text"].as_str().unwrap().contains("reviewer"));
+    assert!(resp[7]["result"]["content"][0]["text"].as_str().unwrap().contains("claude-1 [reviewer]"));
     // la risposta è nella chat, legata alla domanda
     let reply = r.events().into_iter().find(|e| e["from"] == "claude-1" && e["kind"] == "chat").unwrap();
     assert_eq!(reply["reply_to"], ask.as_str());

@@ -4,6 +4,7 @@ mod broker;
 pub(crate) use broker::start_detached;
 mod merge;
 mod messages;
+mod roles;
 mod setup;
 mod tasks;
 
@@ -26,6 +27,8 @@ Uso: agentmesh <comando> [opzioni]
   inbox [agent-id] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
                                        senza agente: ultimi messaggi; con agente: il suo stream
   agents [--json]                      agenti registrati
+  role list|add <n> [--desc T]|show [n]|set <agent> <n>|clear <agent>|note <n> <testo>|rm <n> [--json]
+                                        gestisce i ruoli degli agenti
   summary [--json]                     riassunto del progetto: situazione scritta dagli agenti e stato
                                        (con il broker spento legge .agentmesh/AgentMesh-summary.md)
   add <agent-id> --provider <claude|copilot|opencode|...> [--json]
@@ -75,6 +78,7 @@ const VALUE_FLAGS: &[&str] = &[
     "reviewer",
     "to",
     "note",
+    "desc",
 ];
 
 struct Args {
@@ -254,6 +258,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "inbox" if a.has("hook") => find_repo().map_or(Ok(()), |r| messages::inbox(&r, a)),
         "inbox" => messages::inbox(&find_repo()?, a),
         "agents" => messages::agents(&find_repo()?, a.has("json")),
+        "role" => roles::run(&find_repo()?, a),
         "summary" => messages::summary(&find_repo()?, a.has("json")),
         "add" => messages::add(&find_repo()?, a),
         "task" => tasks::run(&find_repo()?, a),
