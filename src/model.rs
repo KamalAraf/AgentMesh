@@ -140,17 +140,18 @@ impl std::fmt::Display for MentionError {
                 write!(f, "@{t} is ambiguous, choose one of: {}", opts.join(", "))
             }
             MentionError::FanoutExceeded(n) => {
-                write!(f, "too many recipients ({n}): the limit is {MAX_FANOUT}")
+                write!(f, "too many recipients ({n}): the limit is {MAX_FANOUT}, mention agents by id instead")
             }
         }
     }
 }
 
-/// Turns mentions into recipients. `@all` = all agents except the sender;
+/// Turns mentions into recipients. `@all` = all `online` agents except the sender;
 /// `@role` = the agents with that role (`roles`: agent, role pairs), after id and alias.
 pub fn resolve_mentions(
     tokens: &[String],
     agents: &[String],
+    online: &[String],
     roles: &[(String, String)],
     sender: &str,
 ) -> Result<Vec<String>, MentionError> {
@@ -162,7 +163,7 @@ pub fn resolve_mentions(
     };
     for t in tokens {
         if t == "all" {
-            for a in agents {
+            for a in agents.iter().filter(|a| online.contains(a)) {
                 push(a, &mut to);
             }
         } else if t == USER {
@@ -335,22 +336,36 @@ mod tests {
     fn resolve_exact_alias_ambiguous_unknown() {
         let a = agents();
         let t = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(resolve_mentions(&t(&["claude-2"]), &a, &[], "user").unwrap(), vec!["claude-2"]);
-        assert_eq!(resolve_mentions(&t(&["copilot"]), &a, &[], "user").unwrap(), vec!["copilot-1"]);
+        assert_eq!(resolve_mentions(&t(&["claude-2"]), &a, &[], &[], "user").unwrap(), vec!["claude-2"]);
+        assert_eq!(resolve_mentions(&t(&["copilot"]), &a, &[], &[], "user").unwrap(), vec!["copilot-1"]);
         assert_eq!(
-            resolve_mentions(&t(&["claude"]), &a, &[], "user"),
+            resolve_mentions(&t(&["claude"]), &a, &[], &[], "user"),
             Err(MentionError::Ambiguous("claude".into(), t(&["claude-1", "claude-2"])))
         );
-        assert_eq!(resolve_mentions(&t(&["nobody"]), &a, &[], "user"), Err(MentionError::Unknown("nobody".into())));
+        assert_eq!(
+            resolve_mentions(&t(&["nobody"]), &a, &[], &[], "user"),
+            Err(MentionError::Unknown("nobody".into()))
+        );
     }
 
     #[test]
     fn resolve_all_excludes_sender_and_respects_fanout() {
         let a = agents();
-        let to = resolve_mentions(&["all".to_string()], &a, &[], "claude-1").unwrap();
+        let to = resolve_mentions(&["all".to_string()], &a, &a, &[], "claude-1").unwrap();
         assert_eq!(to, vec!["claude-2", "copilot-1", "opencode-1"]);
         let many: Vec<String> = (1..=7).map(|i| format!("bot-{i}")).collect();
-        assert_eq!(resolve_mentions(&["all".to_string()], &many, &[], "user"), Err(MentionError::FanoutExceeded(7)));
+        let all = ["all".to_string()];
+        assert_eq!(resolve_mentions(&all, &many, &many, &[], "user"), Err(MentionError::FanoutExceeded(7)));
+    }
+
+    #[test]
+    fn resolve_all_only_online_agents() {
+        let many: Vec<String> = (1..=7).map(|i| format!("bot-{i}")).collect();
+        let online = vec!["bot-2".to_string(), "bot-5".to_string(), "user".to_string()];
+        let to = resolve_mentions(&["all".to_string()], &many, &online, &[], "bot-5").unwrap();
+        assert_eq!(to, vec!["bot-2"]);
+        // Offline agents stay reachable by id.
+        assert_eq!(resolve_mentions(&["bot-7".to_string()], &many, &online, &[], "user").unwrap(), vec!["bot-7"]);
     }
 
     #[test]
@@ -359,15 +374,18 @@ mod tests {
         let r = |p: &[(&str, &str)]| p.iter().map(|(x, y)| (x.to_string(), y.to_string())).collect::<Vec<_>>();
         let roles = r(&[("claude-1", "tester"), ("copilot-1", "tester"), ("claude-2", "review")]);
         let t = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(resolve_mentions(&t(&["tester"]), &a, &roles, "claude-1").unwrap(), vec!["copilot-1"]);
+        assert_eq!(resolve_mentions(&t(&["tester"]), &a, &[], &roles, "claude-1").unwrap(), vec!["copilot-1"]);
         assert_eq!(
-            resolve_mentions(&t(&["tester", "claude-2"]), &a, &roles, "user").unwrap(),
+            resolve_mentions(&t(&["tester", "claude-2"]), &a, &[], &roles, "user").unwrap(),
             t(&["claude-1", "copilot-1", "claude-2"])
         );
         // A role nobody has is not a recipient.
-        assert_eq!(resolve_mentions(&t(&["empty"]), &a, &roles, "user"), Err(MentionError::Unknown("empty".into())));
+        assert_eq!(
+            resolve_mentions(&t(&["empty"]), &a, &[], &roles, "user"),
+            Err(MentionError::Unknown("empty".into()))
+        );
         // Only the sender has the role: no recipients, no error.
-        assert!(resolve_mentions(&t(&["review"]), &a, &roles, "claude-2").unwrap().is_empty());
+        assert!(resolve_mentions(&t(&["review"]), &a, &[], &roles, "claude-2").unwrap().is_empty());
     }
 
     #[test]
@@ -382,7 +400,7 @@ mod tests {
 
     #[test]
     fn resolve_user_mention() {
-        let to = resolve_mentions(&["user".to_string()], &agents(), &[], "claude-1").unwrap();
+        let to = resolve_mentions(&["user".to_string()], &agents(), &[], &[], "claude-1").unwrap();
         assert_eq!(to, vec!["user"]);
     }
 
