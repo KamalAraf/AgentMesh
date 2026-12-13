@@ -1,0 +1,6 @@
+{
+  "name": "agentmesh",
+  "version": "0.1.0",
+  "description": "Work in parallel with other AI agents on the same repository through AgentMesh",
+  "contextFileName": "GEMINI.md"
+}

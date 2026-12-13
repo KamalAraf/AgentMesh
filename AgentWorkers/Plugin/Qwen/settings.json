@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agentmesh": {
+      "command": "agentmesh",
+      "args": [
+        "mcp",
+        "--provider",
+        "qwen"
+      ],
+      "trust": true
+    }
+  }
+}

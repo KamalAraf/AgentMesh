@@ -47,16 +47,30 @@ const COPILOT_MCP: &str = include_str!("../../AgentWorkers/Plugin/GitHub-Copilot
 const COPILOT_HOOKS: &str =
     include_str!("../../AgentWorkers/Plugin/GitHub-Copilot/com.github.copilot/hooks/hooks.json");
 const OPENCODE_CONFIG: &str = include_str!("../../AgentWorkers/Plugin/OpenCode/opencode.json");
+const GEMINI_EXTENSION: &str = include_str!("../../AgentWorkers/Plugin/Gemini/gemini-extension.json");
+const GEMINI_CONTEXT: &str = include_str!("../../AgentWorkers/Plugin/Gemini/GEMINI.md");
+const GEMINI_SETTINGS: &str = include_str!("../../AgentWorkers/Plugin/Gemini/settings.json");
+const QWEN_EXTENSION: &str = include_str!("../../AgentWorkers/Plugin/Qwen/qwen-extension.json");
+const QWEN_CONTEXT: &str = include_str!("../../AgentWorkers/Plugin/Qwen/QWEN.md");
+const QWEN_SETTINGS: &str = include_str!("../../AgentWorkers/Plugin/Qwen/settings.json");
+const CODEX_CONFIG: &str = include_str!("../../AgentWorkers/Plugin/Codex/config.toml");
+/// CLIs configured through a plain `mcpServers` JSON file: (target, file under the home folder, template).
+const MCP_JSON: &[(&str, &str, &str)] = &[
+    ("cursor", ".cursor/mcp.json", include_str!("../../AgentWorkers/Plugin/Cursor/mcp.json")),
+    ("kiro", ".kiro/settings/mcp.json", include_str!("../../AgentWorkers/Plugin/Kiro/mcp.json")),
+    ("droid", ".factory/mcp.json", include_str!("../../AgentWorkers/Plugin/Factory-Droid/mcp.json")),
+];
+const TARGETS: &[&str] = &["claude", "copilot", "opencode", "gemini", "qwen", "codex", "cursor", "kiro", "droid"];
 
-/// `setup <claude|copilot|opencode|all>`: install the plugin in the user's CLI.
+/// `setup <cli|all>`: install the plugin or MCP config in the user's CLI.
 pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
-    let targets: &[&str] = match target {
-        Some("all") => &["claude", "copilot", "opencode"],
-        Some("claude") => &["claude"],
-        Some("copilot") => &["copilot"],
-        Some("opencode") => &["opencode"],
-        _ => return Err("setup: specify claude, copilot, opencode or all".into()),
+    let all = target == Some("all");
+    let targets: Vec<&str> = match target {
+        Some("all") => TARGETS.to_vec(),
+        Some(t) if TARGETS.contains(&t) => vec![t],
+        _ => return Err(format!("setup: specify {} or all", TARGETS.join(", "))),
     };
+    let home = home()?;
     let bin = data_dir()?.join("bin");
     let exe = install_exe(&bin)?;
     match crate::win::add_to_user_path(&bin.display().to_string()) {
@@ -69,16 +83,36 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
     let base = data_dir()?.join("plugins");
     let mut failed = Vec::new();
     for t in targets {
-        let result = match *t {
+        // With `all`, CLIs configured only through files are set up only if already installed.
+        if all && config_root(t).is_some_and(|r| !home.join(r).exists()) {
+            continue;
+        }
+        let result = match t {
             "claude" => setup_claude(&base.join("claude"), &exe),
             "copilot" => setup_copilot(&base.join("copilot"), &exe),
-            _ => setup_opencode(&exe),
+            "opencode" => setup_opencode(&home, &exe),
+            "gemini" => setup_extension(
+                &home.join(".gemini"),
+                ("gemini-extension.json", GEMINI_EXTENSION),
+                GEMINI_CONTEXT,
+                GEMINI_SETTINGS,
+                &exe,
+            ),
+            "qwen" => setup_extension(
+                &home.join(".qwen"),
+                ("qwen-extension.json", QWEN_EXTENSION),
+                QWEN_CONTEXT,
+                QWEN_SETTINGS,
+                &exe,
+            ),
+            "codex" => setup_codex(&home, &exe),
+            _ => setup_mcp_json(&home, t, &exe),
         };
         match result {
             Ok(msg) => println!("{t}: {msg}"),
             Err(e) => {
                 println!("{t}: not installed: {e}");
-                failed.push(*t);
+                failed.push(t);
             }
         }
     }
@@ -88,6 +122,23 @@ run `agentmesh start` once; from then on agents get an automatic id (or the one 
 and the broker restarts by itself when needed."
     );
     if failed.is_empty() { Ok(()) } else { Err(format!("setup failed for: {}", failed.join(", "))) }
+}
+
+/// Home subfolder that exists only if the CLI is installed; None: always set up.
+fn config_root(target: &str) -> Option<&'static str> {
+    match target {
+        "gemini" => Some(".gemini"),
+        "qwen" => Some(".qwen"),
+        "codex" => Some(".codex"),
+        "cursor" => Some(".cursor"),
+        "kiro" => Some(".kiro"),
+        "droid" => Some(".factory"),
+        _ => None,
+    }
+}
+
+fn home() -> Result<PathBuf, String> {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or_else(|| "USERPROFILE variable missing".into())
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -206,8 +257,7 @@ fn setup_copilot(dir: &Path, exe: &str) -> Result<String, String> {
 }
 
 /// OpenCode: global skill and MCP server in the global config, valid for every project.
-fn setup_opencode(exe: &str) -> Result<String, String> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or("USERPROFILE variable missing")?;
+fn setup_opencode(home: &Path, exe: &str) -> Result<String, String> {
     let conf_dir = home.join(".config").join("opencode");
     let skill_dir = conf_dir.join("skills").join("agentmesh");
     write(&skill_dir.join("SKILL.md"), SKILL)?;
@@ -215,25 +265,102 @@ fn setup_opencode(exe: &str) -> Result<String, String> {
     server["command"][0] = json!(exe);
     let path = ["opencode.jsonc", "opencode.json"].iter().map(|f| conf_dir.join(f)).find(|p| p.exists());
     let path = path.unwrap_or_else(|| conf_dir.join("opencode.json"));
-    let mut config = match std::fs::read_to_string(&path) {
+    merge_server(&path, "mcp", server, json!({"$schema": "https://opencode.ai/config.json"}))?;
+    Ok(format!("skill in {} and MCP server in {}", skill_dir.display(), path.display()))
+}
+
+/// Gemini CLI and Qwen Code: the MCP server in settings.json (extensions ignore `trust`, which
+/// headless workers need to call tools without approval) and an extension with context and skill.
+fn setup_extension(
+    root: &Path,
+    (manifest, template): (&str, &str),
+    context: &str,
+    settings: &str,
+    exe: &str,
+) -> Result<String, String> {
+    let mut server = parse(settings)["mcpServers"]["agentmesh"].clone();
+    server["command"] = json!(exe);
+    let settings_path = root.join("settings.json");
+    merge_server(&settings_path, "mcpServers", server, json!({}))?;
+    let dir = root.join("extensions/agentmesh");
+    let m = parse(template);
+    write_json(&dir.join(manifest), &m)?;
+    write(&dir.join(m["contextFileName"].as_str().unwrap_or("CONTEXT.md")), context)?;
+    write(&dir.join("skills/agentmesh/SKILL.md"), SKILL)?;
+    Ok(format!("MCP server in {} and extension in {}", settings_path.display(), dir.display()))
+}
+
+/// Codex: `[mcp_servers.agentmesh]` in ~/.codex/config.toml (other sections kept) and the user skill.
+fn setup_codex(home: &Path, exe: &str) -> Result<String, String> {
+    let path = home.join(".codex/config.toml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let block: String = CODEX_CONFIG
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| if l.starts_with("command") { format!("command = {}", json!(exe)) } else { l.to_string() })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let kept = without_section(&text, "mcp_servers.agentmesh");
+    let sep = if kept.trim().is_empty() { "" } else { "\n\n" };
+    write(&path, &format!("{}{sep}{}\n", kept.trim_end(), block.trim()))?;
+    let skill = home.join(".agents/skills/agentmesh/SKILL.md");
+    write(&skill, SKILL)?;
+    Ok(format!("MCP server in {} and skill in {}", path.display(), skill.display()))
+}
+
+/// TOML text without the `[name]` table and its subtables.
+fn without_section(text: &str, name: &str) -> String {
+    let mut skip = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            let header = t.trim_start_matches('[').trim_end_matches(']').trim();
+            skip = header == name || header.starts_with(&format!("{name}."));
+        }
+        if !skip {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Cursor, Kiro, Factory Droid: `mcpServers.agentmesh` in the CLI's global mcp.json.
+fn setup_mcp_json(home: &Path, target: &str, exe: &str) -> Result<String, String> {
+    let (_, file, template) = MCP_JSON.iter().find(|(t, ..)| *t == target).ok_or("unknown target")?;
+    let mut server = parse(template)["mcpServers"]["agentmesh"].clone();
+    server["command"] = json!(exe);
+    let path = home.join(file);
+    merge_server(&path, "mcpServers", server, json!({}))?;
+    Ok(format!("MCP server in {}", path.display()))
+}
+
+/// Set `<key>.agentmesh` in a JSON config, keeping everything else; never rewrite a file
+/// with comments (we would lose them).
+fn merge_server(path: &Path, key: &str, server: Value, empty: Value) -> Result<(), String> {
+    let mut config = match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) if v.is_object() => v,
-            // Comments or trailing commas: do not rewrite the user's file and lose them.
             _ => {
                 return Err(format!(
-                    "{} contains comments or is not plain JSON: add manually under \"mcp\": \"agentmesh\": {server}",
+                    "{} contains comments or is not plain JSON: add manually under \"{key}\": \"agentmesh\": {server}",
                     path.display()
                 ));
             }
         },
-        Err(_) => json!({"$schema": "https://opencode.ai/config.json"}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    if !config["mcp"].is_object() {
-        config["mcp"] = json!({});
+    if !config[key].is_object() {
+        config[key] = json!({});
     }
-    config["mcp"]["agentmesh"] = server;
-    write_json(&path, &config)?;
-    Ok(format!("skill in {} and MCP server in {}", skill_dir.display(), path.display()))
+    config[key]["agentmesh"] = server;
+    write_json(path, &config)
 }
 
 #[cfg(test)]
@@ -255,5 +382,73 @@ mod tests {
         assert_eq!(parse(CLAUDE_MARKETPLACE)["name"], "agentmesh");
         assert_eq!(parse(CLAUDE_PLUGIN)["name"], "agentmesh");
         assert_eq!(parse(COPILOT_PLUGIN)["name"], "agentmesh");
+        for (ext, settings, ctx, provider) in [
+            (GEMINI_EXTENSION, GEMINI_SETTINGS, "GEMINI.md", "gemini"),
+            (QWEN_EXTENSION, QWEN_SETTINGS, "QWEN.md", "qwen"),
+        ] {
+            assert_eq!(parse(ext)["contextFileName"], ctx);
+            let server = &parse(settings)["mcpServers"]["agentmesh"];
+            assert_eq!(server["args"][2], provider);
+            assert_eq!(server["trust"], true);
+        }
+        for (provider, _, template) in MCP_JSON {
+            assert_eq!(parse(template)["mcpServers"]["agentmesh"]["args"][2], *provider);
+        }
+        assert!(CODEX_CONFIG.contains("[mcp_servers.agentmesh]") && CODEX_CONFIG.contains("\"codex\""));
+    }
+
+    #[test]
+    fn codex_section_is_replaced_and_the_rest_kept() {
+        let text = "model = \"x\"\n[mcp_servers.agentmesh]\ncommand = \"old\"\n[mcp_servers.agentmesh.env]\nA = \"1\"\n[mcp_servers.other]\ncommand = \"o\"\n";
+        assert_eq!(
+            without_section(text, "mcp_servers.agentmesh"),
+            "model = \"x\"\n[mcp_servers.other]\ncommand = \"o\"\n"
+        );
+    }
+
+    #[test]
+    fn file_based_setups_write_and_merge_configs() {
+        let home = std::env::temp_dir().join(format!("agentmesh-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"other":{"command":"o"}}}"#).unwrap();
+        setup_mcp_json(&home, "cursor", "C:/x/agentmesh.exe").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["other"]["command"], "o");
+        assert_eq!(v["mcpServers"]["agentmesh"]["command"], "C:/x/agentmesh.exe");
+
+        std::fs::create_dir_all(home.join(".kiro/settings")).unwrap();
+        std::fs::write(home.join(".kiro/settings/mcp.json"), "{ // comment\n}").unwrap();
+        assert!(setup_mcp_json(&home, "kiro", "C:/x/agentmesh.exe").is_err(), "files with comments are left alone");
+
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        std::fs::write(home.join(".qwen/settings.json"), r#"{"model":"q","mcpServers":{"other":{"command":"o"}}}"#)
+            .unwrap();
+        let q = ("qwen-extension.json", QWEN_EXTENSION);
+        setup_extension(&home.join(".qwen"), q, QWEN_CONTEXT, QWEN_SETTINGS, "C:/x/agentmesh.exe").unwrap();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".qwen/settings.json")).unwrap()).unwrap();
+        assert_eq!(v["model"], "q");
+        assert_eq!(v["mcpServers"]["other"]["command"], "o");
+        assert_eq!(v["mcpServers"]["agentmesh"]["trust"], true);
+        assert_eq!(v["mcpServers"]["agentmesh"]["command"], "C:/x/agentmesh.exe");
+        let ext = home.join(".qwen/extensions/agentmesh");
+        assert!(ext.join("QWEN.md").exists() && ext.join("skills/agentmesh/SKILL.md").exists());
+        assert!(parse(&std::fs::read_to_string(ext.join("qwen-extension.json")).unwrap())["mcpServers"].is_null());
+
+        // A config that exists but cannot be read is an error, never replaced by an empty one.
+        std::fs::create_dir_all(home.join("dir.json")).unwrap();
+        assert!(merge_server(&home.join("dir.json"), "mcpServers", json!({}), json!({})).is_err());
+
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".codex/config.toml"), "model = \"m\"\n").unwrap();
+        setup_codex(&home, "C:/x/agentmesh.exe").unwrap();
+        setup_codex(&home, "C:/x/agentmesh.exe").unwrap();
+        let toml_text = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        let t: toml::Table = toml::from_str(&toml_text).unwrap();
+        assert_eq!(t["model"].as_str(), Some("m"));
+        assert_eq!(t["mcp_servers"]["agentmesh"]["command"].as_str(), Some("C:/x/agentmesh.exe"));
+        assert_eq!(toml_text.matches("[mcp_servers.agentmesh]").count(), 1, "rerun replaces, not appends");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

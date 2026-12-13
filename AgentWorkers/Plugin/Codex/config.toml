@@ -1,0 +1,4 @@
+# Add to ~/.codex/config.toml (agentmesh setup codex does it for you).
+[mcp_servers.agentmesh]
+command = "agentmesh"
+args = ["mcp", "--provider", "codex"]

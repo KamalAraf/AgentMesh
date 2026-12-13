@@ -20,7 +20,7 @@ Double-click `setup.cmd`, or run `.\setup.cmd` from a terminal (`.\setup.cmd cla
 
 - builds the release;
 - copies `agentmesh.exe` to `%LOCALAPPDATA%\AgentMesh\bin` and adds the folder to the user's PATH;
-- installs plugins for Claude Code, Copilot CLI, and OpenCode.
+- installs plugins for Claude Code, Copilot CLI, and OpenCode, and the MCP config for Gemini CLI, Qwen Code, Codex, Cursor, Kiro and Factory Droid when they are installed.
 
 From a new terminal, `agentmesh` works in any folder. After updating the code, just run `setup.cmd` again.
 
@@ -40,7 +40,7 @@ An agent can work in either of two ways.
 
 Open your CLI as usual: AgentMesh provides the `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review`, `mesh_agents`, and `mesh_role` tools.
 
-The simplest option is `agentmesh setup all`. It installs the plugins from [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md) for Claude Code, Copilot CLI, and OpenCode: the skill that teaches the agent to work in parallel, the MCP server, and the Stop hook.
+The simplest option is `agentmesh setup all`. It installs the plugins from [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md) for Claude Code, Copilot CLI, and OpenCode (the skill that teaches the agent to work in parallel, the MCP server, and the Stop hook), and the MCP config for the other supported CLIs it finds (`agentmesh setup gemini`, `qwen`, `codex`, `cursor`, `kiro`, `droid` for one).
 
 After that, run `agentmesh start` once per project. Each session gets an automatic ID (`claude-1`, `opencode-2`…) without `add` or configuration, and the broker restarts automatically in previously used projects. To use a fixed ID, before starting the CLI run `set AGENTMESH_AGENT=claude-1` in CMD or `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell. Similarly, `AGENTMESH_ROLE=reviewer` assigns a [role](#roles) as soon as the session joins.
 
