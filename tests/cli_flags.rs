@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 /// Runs the exe without the test terminal override: stdin is null, like an agent's.
 fn raw(r: &TestRepo, args: &[&str], agent: Option<&str>) -> Output {
     let mut c = Command::new(EXE);
-    c.args(args).current_dir(&r.dir).env_remove("AGENTMESH_ASSUME_TERMINAL").env_remove("AGENTMESH_AGENT");
+    c.args(args).current_dir(&r.dir).env_remove("AGENTMESH_AS_USER").env_remove("AGENTMESH_AGENT");
     if let Some(a) = agent {
         c.env("AGENTMESH_AGENT", a);
     }
@@ -56,7 +56,7 @@ fn flag_equals_value_and_inbox_agent() {
     // inbox --agent reads that agent's stream: the mention is for it, and the cursor advances
     let v = r.json(&["inbox", "--agent", "a-1"]);
     let msgs = v["messages"].as_array().unwrap();
-    assert!(msgs.iter().any(|m| m["text"] == "@a-1 hello" && m["to_me"] == true), "{v}");
+    assert!(msgs.iter().any(|m| m["body"]["text"] == "@a-1 hello" && m["to_me"] == true), "{v}");
     assert!(r.json(&["inbox", "--agent=a-1"])["messages"].as_array().unwrap().is_empty());
     // the positional form still works
     r.ok(&["inbox", "a-1"]);

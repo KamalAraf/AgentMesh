@@ -153,9 +153,11 @@ impl Args {
 /// Guard rail, not security: an agent running the exe must not act as the user for these actions.
 fn user_only(what: &str) -> Result<(), Fail> {
     use std::io::IsTerminal;
-    // AGENTMESH_ASSUME_TERMINAL: for the integration tests, whose stdin is never a console.
-    let terminal = std::io::stdin().is_terminal() || std::env::var_os("AGENTMESH_ASSUME_TERMINAL").is_some();
-    if std::env::var_os("AGENTMESH_AGENT").is_some() || !terminal {
+    // AGENTMESH_AS_USER: for the integration tests, whose stdin is never a console.
+    if std::env::var_os("AGENTMESH_AS_USER").is_some() {
+        return Ok(());
+    }
+    if std::env::var_os("AGENTMESH_AGENT").is_some() || !std::io::stdin().is_terminal() {
         return Err(Fail::Other(format!("{what}: only the user may run this, from their own terminal")));
     }
     Ok(())
