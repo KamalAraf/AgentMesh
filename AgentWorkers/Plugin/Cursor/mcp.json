@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agentmesh": {
+      "command": "agentmesh",
+      "args": ["mcp", "--provider", "cursor"]
+    }
+  }
+}

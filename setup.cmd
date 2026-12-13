@@ -2,8 +2,8 @@
 rem Install AgentMesh for the current user, without administrator privileges:
 rem build the release (if Rust is installed), copy the executable to %LOCALAPPDATA%\AgentMesh\bin,
 rem add it to PATH, and install the CLI plugins.
-rem Usage: setup.cmd            all CLIs (Claude Code, Copilot CLI, OpenCode)
-rem        setup.cmd claude     one CLI only: claude, copilot, or opencode
+rem Usage: setup.cmd            all installed CLIs
+rem        setup.cmd claude     one CLI: claude copilot opencode gemini qwen codex cursor kiro droid
 setlocal
 cd /d "%~dp0"
 set "TARGET=%~1"

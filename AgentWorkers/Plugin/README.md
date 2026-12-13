@@ -7,8 +7,14 @@ Each folder connects a CLI to AgentMesh and teaches it to work in parallel with 
 | `Claude/` | Claude Code | plugin (local marketplace): skill, MCP server, Stop hook; `setup.cmd` |
 | `GitHub-Copilot/` | GitHub Copilot CLI | plugin (Agent Plugins 1.0 format): skill, MCP server, Stop hook; `setup.cmd` |
 | `OpenCode/` | OpenCode | skill and MCP configuration; `setup.cmd` |
+| `Gemini/` | Gemini CLI | `settings.json` MCP server; extension with `GEMINI.md` and skill; `setup.cmd` |
+| `Qwen/` | Qwen Code | `settings.json` MCP server; extension with `QWEN.md` and skill; `setup.cmd` |
+| `Codex/` | Codex CLI | `config.toml` section; `setup.cmd` |
+| `Cursor/`, `Kiro/`, `Factory-Droid/` | Cursor CLI, Kiro CLI, Factory Droid | `mcp.json`; `setup.cmd` |
 
-The `agentmesh` skill is identical in all three folders. It explains to the agent:
+Claude Code, Copilot CLI and OpenCode are tested end to end; the others follow each CLI's documented config format but are untested.
+
+The `agentmesh` skill is identical in every folder that has one. It explains to the agent:
 
 - the work cycle: inbox, claim, worktree, commit, done, review;
 - how to split work into tasks with separate files;
@@ -19,11 +25,13 @@ The `agentmesh` skill is identical in all three folders. It explains to the agen
 
 ## Installation
 
-For one agent: double-click `setup.cmd` in its folder (`Claude\setup.cmd`, `GitHub-Copilot\setup.cmd`, `OpenCode\setup.cmd`). For all three: double-click `setup.cmd` in the AgentMesh project root. If the executable is already installed, you can also run:
+For one agent: double-click `setup.cmd` in its folder. For all: double-click `setup.cmd` in the AgentMesh project root. If the executable is already installed, you can also run:
 
 ```
-agentmesh setup all          # or: setup claude | setup copilot | setup opencode
+agentmesh setup all     # or one of: claude copilot opencode gemini qwen codex cursor kiro droid
 ```
+
+With `all`, the file-based CLIs (Gemini onward) are set up only if their home folder exists.
 
 `setup` does the following:
 
@@ -33,7 +41,12 @@ agentmesh setup all          # or: setup claude | setup copilot | setup opencode
 - registers them with the CLIs:
   - Claude Code: `claude plugin marketplace add` and `claude plugin install agentmesh@agentmesh`;
   - Copilot: `copilot plugin marketplace add` and `copilot plugin install agentmesh@agentmesh`;
-  - OpenCode: the skill in `~/.config/opencode/skills` and the `agentmesh` server in the global config.
+  - OpenCode: the skill in `~/.config/opencode/skills` and the `agentmesh` server in the global config;
+  - Gemini CLI, Qwen Code: the trusted `agentmesh` server in `~/.gemini/settings.json` or `~/.qwen/settings.json` (other settings kept; extensions cannot mark a server trusted, and headless runs need it), plus an extension in `extensions/agentmesh` with the context file and skill;
+  - Codex: the `[mcp_servers.agentmesh]` table in `~/.codex/config.toml` (rest of the file kept) and the skill in `~/.agents/skills`;
+  - Cursor, Kiro, Factory Droid: `mcpServers.agentmesh` in `~/.cursor/mcp.json`, `~/.kiro/settings/mcp.json` or `~/.factory/mcp.json` (other servers kept).
+
+  A JSON config with comments is never rewritten: `setup` prints the entry to add by hand.
 
 Plugin files are embedded in the executable, so `setup` does not depend on this folder. It is safe to run again, and should be run again after updating AgentMesh.
 
@@ -72,7 +85,7 @@ An agent can call another agent, from its own or another CLI, with `mesh_task` `
 
 If a headless agent stops because it has reached its usage or credit limit, AgentMesh recognizes the error message and automatically hands off the task to the next CLI. That CLI continues in the same worktree, and the task thread records the handoff.
 
-The default order is claude, copilot, opencode. A CLI is skipped if its limits have already been exhausted for that task or it is not installed. Change the order in `.agentmesh/agentmesh.toml`; you can also customize each CLI's command there, for example the OpenCode model:
+The default order is claude, copilot, opencode. Gemini, Qwen and Codex also have a default command (untested) and can be added to `failover` or used with `--to`. A CLI is skipped if its limits have already been exhausted for that task or it is not installed. Change the order in `.agentmesh/agentmesh.toml`; you can also customize each CLI's command there, for example the OpenCode model:
 
 ```toml
 failover = ["opencode", "copilot", "claude"]
@@ -93,7 +106,9 @@ claude --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\Claude\agentmesh
 copilot --plugin-dir D:\AgentMesh\AgentWorkers\Plugin\GitHub-Copilot
 ```
 
-For OpenCode, copy `OpenCode/skills/agentmesh` to `~/.config/opencode/skills/` and the `mcp` block from `OpenCode/opencode.json` into your config.
+For OpenCode, copy `OpenCode/skills/agentmesh` to `~/.config/opencode/skills/` and the `mcp` block from `OpenCode/opencode.json` into your config. For the other CLIs, copy the file in their folder to the path listed under Installation.
+
+Any other MCP client (Amp, Crush, Goose, Augment…): register the stdio server `agentmesh mcp --provider <cli-name>` and give the agent `.agentmesh/AgentMesh-guide.md`, which the broker writes in every project.
 
 ## How they work together
 

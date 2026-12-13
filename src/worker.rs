@@ -14,8 +14,14 @@ use std::process::{Child, Command, Stdio};
 const DEFAULT_TIMEOUT_S: u64 = 20 * 60;
 
 /// Flags that remove every permission check: never a default, flagged in `agents`.
-const ALLOW_ALL_FLAGS: &[&str] =
-    &["--allow-all-tools", "--allow-all", "--yolo", "--dangerously-skip-permissions", "--allow-all-paths"];
+const ALLOW_ALL_FLAGS: &[&str] = &[
+    "--allow-all-tools",
+    "--allow-all",
+    "--yolo",
+    "--dangerously-skip-permissions",
+    "--allow-all-paths",
+    "--dangerously-bypass-approvals-and-sandbox",
+];
 
 const DEFAULT_DENY_PATHS: &[&str] = &[".env*", "*.pem", "*.key"];
 
@@ -40,7 +46,16 @@ const PRESETS: &[(&str, &[&str])] = &[
     ),
     // --standalone: its own OpenCode server, which inherits AGENTMESH_AGENT.
     ("opencode", &["opencode", "run", "--standalone"]),
+    // Gemini and Qwen: `setup` marks the agentmesh server trusted in settings.json, so no MCP prompts.
+    ("gemini", &["gemini", "--approval-mode", "auto_edit", "--allowed-tools", "run_shell_command(git)"]),
+    ("qwen", &["qwen", "--approval-mode", "auto-edit", "--allowed-tools", "run_shell_command(git)"]),
+    // shortcut: untested; if the sandbox blocks commits (the worktree's git dir is outside it),
+    // override it in [providers.codex].
+    ("codex", &["codex", "exec", "--sandbox", "workspace-write", "-"]),
 ];
+
+/// Default failover: the CLIs tested end to end.
+const DEFAULT_FAILOVER: &[&str] = &["claude", "copilot", "opencode"];
 
 /// Phrases with which CLIs report usage limits or exhausted credits (lowercase comparison).
 const LIMIT_MARKERS: &[&str] = &[
@@ -151,9 +166,9 @@ pub fn summary_every(repo: &Repo) -> u32 {
     load(repo).ok().and_then(|c| c.summary_every).unwrap_or(40)
 }
 
-/// CLIs for failover, in the chosen order (default: the three with a preset).
+/// CLIs for failover, in the chosen order.
 pub fn failover_order(repo: &Repo) -> Vec<String> {
-    load(repo).ok().and_then(|c| c.failover).unwrap_or_else(|| PRESETS.iter().map(|(p, _)| p.to_string()).collect())
+    load(repo).ok().and_then(|c| c.failover).unwrap_or_else(|| DEFAULT_FAILOVER.iter().map(|p| p.to_string()).collect())
 }
 
 /// Can the helper's CLI be started? (valid config and program found)
