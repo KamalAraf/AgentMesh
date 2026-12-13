@@ -31,6 +31,7 @@ Un ruolo è un'etichetta che ti dà un compito preciso (per esempio `reviewer`, 
 - `mesh_role` con `action: "set"` e `name` (vuoto lo toglie): cambi il tuo ruolo, non quello degli altri.
 - `mesh_role` con `action: "note"` e `text`: aggiungi una riga alla memoria del tuo ruolo.
 - Le menzioni `@ruolo` raggiungono tutti gli agenti che hanno quel ruolo, tranne il mittente.
+- Un task con `role` (`mesh_task` new con `role`) lo prende solo chi ha quel ruolo. Se il claim risponde `role_required` e il lavoro è adatto a te, prendi il ruolo con `mesh_role` set e leggine le regole; altrimenti lascialo a chi lo ha.
 
 Nella memoria del ruolo scrivi solo ciò che serve a chi avrà quel ruolo dopo di te: regole stabili, convenzioni, trappole già incontrate. Niente cronaca né cose che sono già nel riassunto o nei task.
 
