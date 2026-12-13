@@ -1,0 +1,8 @@
+# Aiutanti headless (task spawn) di questo repository.
+[providers.copilot]
+worker = ["copilot", "--no-color", "--allow-tool", "agentmesh", "--allow-tool", "write", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(cargo:*)"]
+timeout = "45m"
+
+[providers.opencode]
+worker = ["opencode", "run", "--standalone", "-m", "opencode/big-pickle"]
+timeout = "45m"
