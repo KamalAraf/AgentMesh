@@ -1,4 +1,4 @@
-//! `review <task> approve|changes <note>` and `merge preview|apply`.
+//! `review <task> approve|changes <note>` and `merge preview|apply|drop`.
 
 use super::{Args, Fail, as_who, user, user_only};
 use crate::client::{Client, ClientError};
@@ -22,13 +22,17 @@ pub(super) fn review(repo: &Repo, a: &Args) -> Result<(), Fail> {
 pub(super) fn merge_request(a: &Args) -> Result<Value, Fail> {
     match a.pos.first().map(String::as_str) {
         Some(action @ ("preview" | "apply")) => Ok(json!({"op": "merge", "action": action, "confirm": a.has("yes")})),
-        _ => Err(Fail::Usage("merge preview|apply [--yes]".into())),
+        Some("drop") if a.pos.len() == 2 => Ok(json!({"op": "merge", "action": "drop", "task": a.pos[1]})),
+        _ => Err(Fail::Usage("merge preview|apply [--yes] | merge drop <resolve-task>".into())),
     }
 }
 
 /// `merge apply` without `--yes` shows what will be applied and asks for confirmation.
 pub(super) fn merge(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let mut req = merge_request(a)?;
+    if req["action"] == "drop" {
+        user_only("merge drop")?;
+    }
     if req["action"] == "apply" && a.has("yes") {
         user_only("merge apply --yes")?;
     }
