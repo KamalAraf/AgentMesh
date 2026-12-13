@@ -186,11 +186,14 @@ pub fn format_messages(v: &Value, me: &str) -> String {
         if m["to"].as_array().is_some_and(|a| a.iter().any(|t| t == me)) {
             line += " [FOR YOU]";
         }
-        line += &format!(": {}\n", m["body"]["text"].as_str().unwrap_or(""));
+        line += &format!(": {}\n", crate::chat::clean(m["body"]["text"].as_str().unwrap_or("")));
         out += &line;
     }
     if v["more"] == Value::Bool(true) {
-        out += "(there are more messages: call mesh_inbox again)\n";
+        out += &match v["oldest"].as_u64() {
+            Some(o) => format!("(older messages: before_seq={o})\n"),
+            None => "(there are more messages: call mesh_inbox again)\n".to_string(),
+        };
     }
     out
 }
@@ -250,12 +253,13 @@ struct Bridge {
     cancelled: Arc<Mutex<HashSet<String>>>,
 }
 
-fn send(out: &Mutex<io::Stdout>, v: &Value) {
-    let mut line = serde_json::to_vec(v).unwrap_or_default();
+/// The error tells the caller the reply did not reach the client (messages in it must not be acked).
+fn send(out: &Mutex<io::Stdout>, v: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(v).map_err(io::Error::other)?;
     line.push(b'\n');
     let mut o = out.lock().unwrap_or_else(|p| p.into_inner());
-    let _ = o.write_all(&line);
-    let _ = o.flush();
+    o.write_all(&line)?;
+    o.flush()
 }
 
 fn tool_result(text: String, is_error: bool) -> Value {
@@ -357,6 +361,8 @@ impl Bridge {
             }
             return;
         };
+        // Cursor to ack once the reply has been written: (session key, up_to).
+        let mut ack = None;
         let result = match method.as_str() {
             "initialize" => {
                 let asked = params["protocolVersion"].as_str().unwrap_or("");
@@ -388,7 +394,9 @@ impl Bridge {
                         Err(e) => Ok(tool_result(explain(&e), true)),
                     }
                 } else {
-                    Ok(self.call_tool(&key, &name, &args))
+                    let (r, up_to) = self.call_tool(&key, &name, &args);
+                    ack = up_to.map(|n| (key, n));
+                    Ok(r)
                 }
             }
             _ => Err((-32601, format!("unknown method: {method}"))),
@@ -397,13 +405,19 @@ impl Bridge {
             Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
             Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
         };
-        send(&self.out, &resp);
+        // Failure to ack only means the messages come again: at-least-once.
+        if send(&self.out, &resp).is_ok()
+            && let Some((key, up_to)) = ack
+        {
+            let _ = self.call(&key, json!({"op": "inbox", "ack": up_to}));
+        }
     }
 
-    fn call_tool(&mut self, key: &str, name: &str, args: &Value) -> Value {
+    /// The tool result and, for a new-messages read, the cursor to ack after delivering it.
+    fn call_tool(&mut self, key: &str, name: &str, args: &Value) -> (Value, Option<u64>) {
         let req = match name {
             "mesh_inbox" => {
-                let mut r = json!({"op": "inbox"});
+                let mut r = json!({"op": "inbox", "peek": true});
                 for k in ["room", "before_seq", "limit"] {
                     if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         r[k] = v.clone();
@@ -413,7 +427,7 @@ impl Bridge {
             }
             "mesh_say" => {
                 let Some(text) = args["text"].as_str() else {
-                    return tool_result("missing parameter text".into(), true);
+                    return (tool_result("missing parameter text".into(), true), None);
                 };
                 let mut r = json!({"op": "say", "text": text});
                 for k in ["room", "reply_to"] {
@@ -426,7 +440,7 @@ impl Bridge {
             "mesh_agents" => json!({"op": "agents"}),
             "mesh_role" => {
                 let Some(action) = args["action"].as_str() else {
-                    return tool_result("mesh_role: missing action (list, show, set, note)".into(), true);
+                    return (tool_result("mesh_role: missing action (list, show, set, note)".into(), true), None);
                 };
                 let mut r = json!({"op": "role", "action": action});
                 for k in ["name", "text"] {
@@ -467,11 +481,12 @@ impl Bridge {
                 }
                 r
             }
-            other => return tool_result(format!("unknown tool: {other}"), true),
+            other => return (tool_result(format!("unknown tool: {other}"), true), None),
         };
         let result = self.call(key, req);
         let me = self.ids.get(key).map(|i| i.agent.clone()).unwrap_or_default();
-        match result {
+        let ack = result.as_ref().ok().filter(|_| name == "mesh_inbox").and_then(|v| v["cursor"].as_u64());
+        let out = match result {
             Ok(v) => tool_result(
                 match name {
                     "mesh_inbox" => format_messages(&v, &me),
@@ -498,37 +513,42 @@ impl Bridge {
                 false,
             ),
             Err(e) => tool_result(explain(&e), true),
-        }
+        };
+        (out, ack)
     }
 
     /// mesh_wait in a thread with its own connection: other requests do not block.
-    /// It waits in peek mode and consumes the messages only if the request was not
-    /// cancelled, so a message is never "presented" without having reached the model.
+    /// It waits in peek mode and acks the messages only once the reply was written and the
+    /// request was not cancelled, so a message is never "presented" without reaching the model.
     fn spawn_wait(&self, id: Value, args: Value, agent: String) {
         let (out, cancelled) = (Arc::clone(&self.out), Arc::clone(&self.cancelled));
         let repo = self.repo.clone();
         std::thread::spawn(move || {
             let timeout = args["timeout_s"].as_u64().unwrap_or(30).clamp(1, 120);
+            let is_cancelled = || cancelled.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string());
+            let mut pending = None;
             let result = (|| -> Result<String, ClientError> {
                 let repo = repo.map_err(ClientError::Io)?;
                 let mut c = connect(&repo, &agent, false)?;
-                let peek = c.call(json!({"op": "inbox", "peek": true, "wait_s": timeout}))?;
-                if peek["messages"].as_array().is_none_or(|a| a.is_empty()) {
+                let v = c.call(json!({"op": "inbox", "peek": true, "wait_s": timeout}))?;
+                if v["messages"].as_array().is_none_or(|a| a.is_empty()) {
                     return Ok(format!("no messages in {timeout} s"));
                 }
-                if cancelled.lock().unwrap_or_else(|p| p.into_inner()).contains(&id.to_string()) {
-                    return Err(ClientError::Io("cancelled".into()));
-                }
-                Ok(format_messages(&c.call(json!({"op": "inbox"}))?, &agent))
+                pending = v["cursor"].as_u64().map(|n| (c, n));
+                Ok(format_messages(&v, &agent))
             })();
-            if cancelled.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string()) {
+            if is_cancelled() {
                 return; // request cancelled: per the MCP spec, no reply
             }
             let r = match result {
                 Ok(text) => tool_result(text, false),
                 Err(e) => tool_result(explain(&e), true),
             };
-            send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": r}));
+            let sent = send(&out, &json!({"jsonrpc": "2.0", "id": id, "result": r})).is_ok();
+            // A cancel that raced the write: the client drops the reply, so the messages stay unacked.
+            if let (true, false, Some((mut c, up_to))) = (sent, is_cancelled(), pending) {
+                let _ = c.call(json!({"op": "inbox", "ack": up_to}));
+            }
         });
     }
 }
@@ -614,7 +634,7 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
             Ok(Some(l)) => l,
             Ok(None) => return Ok(()), // the client closed stdin: end of session
             Err(e) => {
-                send(
+                let _ = send(
                     &bridge.out,
                     &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
                 );
@@ -624,8 +644,11 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
         if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        match serde_json::from_slice::<Value>(&line) {
-            Ok(msg) if msg.is_object() => bridge.handle(msg),
+        let _ = match serde_json::from_slice::<Value>(&line) {
+            Ok(msg) if msg.is_object() => {
+                bridge.handle(msg);
+                Ok(())
+            }
             Ok(_) => send(
                 &bridge.out,
                 &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "invalid request (batch not supported)"}}),
@@ -634,7 +657,7 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
                 &bridge.out,
                 &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
             ),
-        }
+        };
     }
 }
 
