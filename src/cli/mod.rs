@@ -60,7 +60,8 @@ Usage: agentmesh <command> [options]
   version                              version
 
 Options: --name value or --name=value; unknown options are a usage error (exit 2).
-task cancel, task release --force, merge apply --yes and stop --force: only the user, from their terminal.
+task cancel, task release --force, merge apply --yes and stop --force: only the user, from their terminal
+(from a script or an orchestrator session the user starts: set AGENTMESH_AS_USER=1).
 There is one broker per git repository; only the MCP bridge of an already used project restarts it by itself.";
 
 /// Options that take a value.
