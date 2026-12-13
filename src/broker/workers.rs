@@ -1,7 +1,7 @@
 //! Worker gestiti: avvio quando un task passa a running, supervisione (stdin, stdout, timeout)
 //! ed esito; terminazione dell'intero albero di processi tramite il Job Object.
 
-use super::{ApiError, Res, Shared, State, Who, admin, err, messages, tasks};
+use super::{ApiError, Res, Shared, State, Who, admin, err, messages, roles, tasks};
 use crate::model::MAX_TEXT;
 use crate::task::{self, LEASED, OPEN, RUNNING, Task};
 use crate::win::{self, Job};
@@ -269,6 +269,10 @@ fn hand_to_helper(shared: &Arc<Shared>, t: &Task, provider: &str, why: &str, not
         }
         let (id, _, _) = admin::auto_id(&mut st, shared, provider)?;
         st.spawned.insert(id.clone());
+        // L'aiutante nasce con il ruolo del task: il claim lo richiede e il prompt ne cita le regole.
+        if let Some(r) = t.role.as_deref().filter(|r| roles::exists(shared, r)) {
+            roles::record(&mut st, shared, crate::model::SYSTEM, &id, Some(r))?;
+        }
         id
     };
     let mut text = match &t.assignee {

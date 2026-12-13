@@ -119,12 +119,13 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
 /// Una riga per task: id, stato, assegnatario, titolo e file.
 pub fn task_line(t: &Value) -> String {
     format!(
-        "{:<9} {:<15} {:<12} {}  [{}]",
+        "{:<9} {:<15} {:<12} {}  [{}]{}",
         t["id"].as_str().unwrap_or("?"),
         t["state"].as_str().unwrap_or("?"),
         t["assignee"].as_str().unwrap_or("-"),
         t["title"].as_str().unwrap_or(""),
-        join(&t["paths"])
+        join(&t["paths"]),
+        t["role"].as_str().map(|r| format!(" ruolo [{r}]")).unwrap_or_default()
     )
 }
 
@@ -135,6 +136,7 @@ pub fn task_card(t: &Value) -> String {
         ("stato", "state"),
         ("assegnato", "assignee"),
         ("reviewer", "reviewer"),
+        ("ruolo", "role"),
         ("motivo", "reason"),
         ("fatto se", "done_when"),
         ("branch", "branch"),

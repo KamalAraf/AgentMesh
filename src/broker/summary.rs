@@ -108,6 +108,9 @@ pub(super) fn render(st: &State) -> String {
         s += &format!("### {title}\n\n");
         for t in list {
             s += &format!("- **{}** {} (file: {})", t.id, one_line(&t.title), t.paths.join(", "));
+            if let Some(r) = &t.role {
+                s += &format!(" · ruolo {r}");
+            }
             if let Some(a) = &t.assignee {
                 s += &format!(" · {a}");
             }

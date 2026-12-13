@@ -41,7 +41,9 @@ fn request(a: &Args) -> Result<(String, Value), Fail> {
             }
             req["title"] = json!(rest.join(" "));
             req["paths"] = json!(a.get("paths").ok_or_else(|| Fail::Usage("task new: manca --paths a,b".into()))?);
-            for (flag, key) in [("depends", "depends_on"), ("done-when", "done_when"), ("reviewer", "reviewer")] {
+            for (flag, key) in
+                [("depends", "depends_on"), ("done-when", "done_when"), ("reviewer", "reviewer"), ("role", "role")]
+            {
                 if let Some(v) = a.get(flag) {
                     req[key] = json!(v);
                 }

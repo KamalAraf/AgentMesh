@@ -223,3 +223,61 @@ fn role_files_are_versioned_with_git() {
     assert!(status.contains(".agentmesh/roles/tester.md"), "{status}");
     assert!(!status.contains("tokens.json"), "{status}");
 }
+
+#[test]
+fn tasks_with_a_role_are_claimed_only_by_its_holders() {
+    let r = TestRepo::new("taskroles", true);
+    r.start();
+    r.ok(&["add", "claude-1", "--provider", "claude"]);
+    r.ok(&["add", "copilot-1", "--provider", "copilot"]);
+    let mut user = Conn::open(&r, None);
+    let mut claude = Conn::open(&r, Some("claude-1"));
+    let task = |extra: Value| {
+        let mut v = json!({"op": "task", "action": "new", "title": "test", "paths": ["src"]});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    user.fails(task(json!({"role": "tester"})), "unknown_role");
+    user.ok(role("add", json!({"name": "tester"})));
+    user.ok(role("set", json!({"agent": "copilot-1", "name": "tester"})));
+    let t = user.ok(task(json!({"role": "tester"})));
+    assert_eq!(t["task"]["role"], "tester");
+    // Chi ha il ruolo è avvisato alla creazione.
+    let new_ev = r.events().into_iter().rev().find(|e| e["kind"] == "task").unwrap();
+    assert_eq!(new_ev["to"], json!(["copilot-1"]));
+
+    // Senza il ruolo il claim è rifiutato; preso il ruolo, passa.
+    let claim = json!({"op": "task", "action": "claim", "task": "task-1"});
+    let v = claude.call(claim.clone());
+    assert_eq!(v["error"], "role_required", "{v}");
+    assert!(v["message"].as_str().unwrap_or_default().contains("(tu: nessuno)"), "{v}");
+    claude.ok(role("set", json!({"name": "tester"})));
+    claude.ok(claim);
+
+    // Ruolo cancellato: il vincolo cade, il lavoro non si blocca.
+    let t2 = user.ok(task(json!({"role": "tester", "paths": ["docs"]})));
+    let id = t2["task"]["id"].as_str().unwrap().to_string();
+    user.ok(role("rm", json!({"name": "tester"})));
+    let mut copilot = Conn::open(&r, Some("copilot-1"));
+    copilot.ok(json!({"op": "task", "action": "claim", "task": id}));
+}
+
+#[test]
+fn helpers_spawned_for_a_task_get_its_role() {
+    let r = TestRepo::new("spawnrole", true);
+    std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
+    std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "[providers.beta]\nworker = [\"git\", \"--version\"]\n")
+        .unwrap();
+    r.start();
+    let mut user = Conn::open(&r, None);
+    user.ok(role("add", json!({"name": "tester"})));
+    user.ok(json!({"op": "task", "action": "new", "title": "test", "paths": ["src"], "role": "tester"}));
+    // Il claim dell'aiutante richiede il ruolo: lo spawn riesce solo se lo riceve.
+    let v = user.ok(json!({"op": "task", "action": "spawn", "task": "task-1", "provider": "beta"}));
+    let helper = v["agent"].as_str().unwrap().to_string();
+    let agents = user.ok(json!({"op": "agents"}));
+    let me = agents["agents"].as_array().unwrap().iter().find(|a| a["id"] == helper.as_str()).unwrap();
+    assert_eq!(me["role"], "tester");
+}

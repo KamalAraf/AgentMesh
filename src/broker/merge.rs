@@ -205,6 +205,7 @@ fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[Strin
         created_by: SYSTEM.into(),
         assignee: None,
         reviewer: None,
+        role: original.role.clone(),
         branch: Some(branch.clone()),
         fork_point: Some(parent.to_string()),
         resolves: Some(original.id.clone()),

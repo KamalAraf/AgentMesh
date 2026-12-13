@@ -42,7 +42,7 @@ Uso: agentmesh <comando> [opzioni]
   inbox [agent-id] --hook              per l'hook Stop (Claude Code, Copilot CLI): blocca la chiusura
                                        del turno solo se ci sono menzioni nuove
 
-  task new <titolo> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID]
+  task new <titolo> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID] [--role R]
   task list | show <task>
   task claim|done|retry <task> --agent ID     prende, consegna o riprende un task
   task block <task> <motivo> [--agent ID]     ferma il lavoro (poi retry o release)
@@ -76,6 +76,7 @@ const VALUE_FLAGS: &[&str] = &[
     "depends",
     "done-when",
     "reviewer",
+    "role",
     "to",
     "note",
     "desc",
