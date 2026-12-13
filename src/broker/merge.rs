@@ -1,5 +1,5 @@
-//! Review e merge: verdetto del reviewer, `merge preview` cumulativo con task `resolve` sui
-//! conflitti, `merge apply` fast-forward dopo la conferma dell'utente. Mai push.
+//! Review and merge: the reviewer's verdict, a cumulative `merge preview` with `resolve` tasks on
+//! conflicts, a fast-forward `merge apply` after the user's confirmation. Never push.
 
 use super::tasks::{get, record};
 use super::{ApiError, Res, Shared, State, Who, err, workers};
@@ -14,9 +14,9 @@ pub(super) fn handle(shared: &Arc<Shared>, req: &Value) -> Res {
     let res = match req["action"].as_str().unwrap_or("") {
         "preview" => preview(shared),
         "apply" => apply(shared, req),
-        other => Err(err("bad_request", format!("azione sconosciuta: '{other}' (preview o apply)"))),
+        other => Err(err("bad_request", format!("unknown action: '{other}' (preview or apply)"))),
     };
-    // Un preview crea task resolve, un apply sblocca dipendenze: lavoro per i worker auto_start.
+    // A preview creates resolve tasks, an apply unblocks dependencies: work for the auto_start workers.
     if res.is_ok() {
         workers::auto_claim(shared);
     }
@@ -27,52 +27,52 @@ fn git_err(m: String) -> ApiError {
     err("git_error", m)
 }
 
-/// Verdetto su un task in review: `approve` -> approved, `changes` -> di nuovo running.
+/// Verdict on a task in review: `approve` -> approved, `changes` -> running again.
 pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let verdict = req["verdict"].as_str().unwrap_or("");
     if !matches!(verdict, "approve" | "changes") {
-        return Err(err("bad_request", "verdetto: approve oppure changes"));
+        return Err(err("bad_request", "verdict: approve or changes"));
     }
     let note = req["note"].as_str().unwrap_or("").trim().to_string();
     if note.is_empty() {
-        return Err(err("bad_request", "serve una nota: cosa hai controllato e quali test hai eseguito"));
+        return Err(err("bad_request", "a note is required: what you checked and which tests you ran"));
     }
     let mut st = State::lock(shared);
     let mut t = get(&st, req)?;
     if t.state != WAITING_REVIEW {
-        return Err(err("bad_state", format!("review non ammessa: {} è {}", t.id, t.state)));
+        return Err(err("bad_state", format!("review not allowed: {} is {}", t.id, t.state)));
     }
     let assignee = t.assignee.clone().unwrap_or_default();
     if let Who::Agent(a) = who {
         if *a == assignee {
-            return Err(err("forbidden", "il reviewer deve essere diverso da chi ha implementato il task"));
+            return Err(err("forbidden", "the reviewer must be different from whoever implemented the task"));
         }
         match &t.reviewer {
-            // Il primo agente che fa review diventa il reviewer; gli altri sono rifiutati.
+            // The first agent that reviews becomes the reviewer; the others are rejected.
             None => t.reviewer = Some(a.clone()),
-            Some(r) if r != a => return Err(err("forbidden", format!("il reviewer di {} è {r}", t.id))),
+            Some(r) if r != a => return Err(err("forbidden", format!("the reviewer of {} is {r}", t.id))),
             Some(_) => {}
         }
     } else if t.reviewer.is_none() {
         t.reviewer = Some(USER.into());
     }
-    let (state, verb) = if verdict == "approve" { (APPROVED, "approvato") } else { (RUNNING, "da rivedere") };
+    let (state, verb) = if verdict == "approve" { (APPROVED, "approved") } else { (RUNNING, "needs changes") };
     t.state = state.into();
-    let text = format!("{} {verb} da {}: {note}", t.id, who.name());
+    let text = format!("{} {verb} by {}: {note}", t.id, who.name());
     record(&mut st, shared, who.name(), "review", &t, vec![assignee.clone()], text)?;
     drop(st);
-    // Modifiche richieste a un agente headless: il suo worker riparte con la nota nel prompt.
+    // Changes requested from a headless agent: its worker restarts with the note in the prompt.
     let warnings: Vec<String> =
         if t.state == RUNNING { workers::start(shared, &t, &assignee).into_iter().collect() } else { vec![] };
     Ok(json!({"task": t, "warnings": warnings}))
 }
 
-/// Il task da unire al posto di `t`: il suo resolve approvato, se c'è.
-// Vive per una sola pianificazione di pochi task: la dimensione non conta.
+/// The task to merge in place of `t`: its approved resolve, if there is one.
+// Lives for a single plan of a few tasks: size does not matter.
 #[allow(clippy::large_enum_variant)]
 enum Slot {
     Ready(Task),
-    /// Un resolve esiste ma non è ancora approvato.
+    /// A resolve exists but is not approved yet.
     Waiting(String),
 }
 
@@ -101,7 +101,7 @@ fn plan(st: &State) -> Result<Vec<(Task, Slot)>, ApiError> {
 
 fn merge_message(t: &Task) -> String {
     let what = match &t.resolves {
-        Some(orig) => format!("{} (risolve {orig})", t.id),
+        Some(orig) => format!("{} (resolves {orig})", t.id),
         None => t.id.clone(),
     };
     format!(
@@ -114,22 +114,22 @@ fn merge_message(t: &Task) -> String {
 
 fn preview(shared: &Shared) -> Res {
     let root = shared.repo.root.clone();
-    // Primo passo sempre: nessun preview precedente resta applicabile.
+    // Always the first step: no previous preview stays applicable.
     let (plan, base) = {
         let mut st = State::lock(shared);
         merge::delete_preview(&root);
         st.persisted.preview = None;
         st.save_snapshot(&shared.repo);
-        let base = st.persisted.base.clone().ok_or_else(|| err("no_base", "branch base sconosciuto"))?;
+        let base = st.persisted.base.clone().ok_or_else(|| err("no_base", "unknown base branch"))?;
         (plan(&st)?, base)
     };
     if plan.is_empty() {
-        return Ok(json!({"clean": true, "steps": [], "message": "nessun task approvato da unire"}));
+        return Ok(json!({"clean": true, "steps": [], "message": "no approved task to merge"}));
     }
     merge::require_identity(&root).map_err(|m| err("no_identity", m))?;
     let base_commit = merge::rev_parse(&root, &base).map_err(git_err)?;
 
-    // Si simula fino al primo task che aspetta ancora il suo resolve.
+    // Simulate up to the first task that is still waiting for its resolve.
     let waiting = plan.iter().position(|(_, s)| matches!(s, Slot::Waiting(_)));
     let ready: Vec<&Task> = plan[..waiting.unwrap_or(plan.len())]
         .iter()
@@ -152,7 +152,7 @@ fn preview(shared: &Shared) -> Res {
                     "clean": false,
                     "steps": ids,
                     "waiting": {"task": t.id, "resolve": r},
-                    "message": format!("{} aspetta l'approvazione di {r}: nessun preview applicabile", t.id),
+                    "message": format!("{} is waiting for the approval of {r}: no applicable preview", t.id),
                 }));
             }
             merge::set_preview(&root, &head).map_err(git_err)?;
@@ -176,9 +176,9 @@ fn preview(shared: &Shared) -> Res {
                 "steps": before,
                 "conflict": {"task": original.id, "files": files, "resolve": resolve},
                 "message": format!(
-                    "{} va in conflitto con i task già integrati ({}) su: {}. Creato {resolve} per risolverlo",
+                    "{} conflicts with the already merged tasks ({}) on: {}. Created {resolve} to resolve it",
                     original.id,
-                    if before.is_empty() { "nessuno: conflitto con la base".to_string() } else { before.join(", ") },
+                    if before.is_empty() { "none: conflict with the base".to_string() } else { before.join(", ") },
                     files.join(", ")
                 ),
             }))
@@ -186,7 +186,7 @@ fn preview(shared: &Shared) -> Res {
     }
 }
 
-/// Fissa l'ultimo commit pulito in `mesh/resolve-<task>` e crea il task che risolve il conflitto.
+/// Pins the last clean commit in `mesh/resolve-<task>` and creates the task that resolves the conflict.
 fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[String]) -> Result<String, ApiError> {
     let branch = format!("mesh/resolve-{}", original.id);
     crate::repo::git(&shared.repo.root, &["branch", "-f", &branch, parent]).map_err(git_err)?;
@@ -194,9 +194,9 @@ fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[Strin
     let num = st.tasks.keys().next_back().copied().unwrap_or(0) + 1;
     let t = Task {
         id: task::task_id(num),
-        title: format!("Risolvi i conflitti di {} con i task già integrati", original.id),
+        title: format!("Resolve the conflicts of {} with the already merged tasks", original.id),
         done_when: format!(
-            "{} unito in questo branch senza conflitti, con i test verdi",
+            "{} merged into this branch without conflicts, with passing tests",
             task::branch_name(&original.id)
         ),
         paths: original.paths.clone(),
@@ -212,12 +212,12 @@ fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[Strin
         reason: None,
     };
     let text = format!(
-        "{id} creato: nel suo worktree esegui `git merge {orig_branch}`, risolvi i conflitti ({files}) e committa; poi task done {id}",
+        "{id} created: in its worktree run `git merge {orig_branch}`, resolve the conflicts ({files}) and commit; then task done {id}",
         id = t.id,
         orig_branch = task::branch_name(&original.id),
         files = files.join(", ")
     );
-    // L'autore del task originale è il candidato naturale per risolvere.
+    // The author of the original task is the natural candidate to resolve it.
     let to: Vec<String> = original.assignee.iter().cloned().collect();
     record(&mut st, shared, SYSTEM, "new", &t, to, text)?;
     Ok(t.id)
@@ -229,41 +229,38 @@ fn apply(shared: &Shared, req: &Value) -> Res {
         .persisted
         .preview
         .clone()
-        .ok_or_else(|| err("no_preview", "nessun preview applicabile: esegui prima merge preview"))?;
+        .ok_or_else(|| err("no_preview", "no applicable preview: run merge preview first"))?;
     if req["confirm"] != Value::Bool(true) {
         let ids: Vec<&str> = p.steps.iter().map(|(id, _, _)| id.as_str()).collect();
         return Err(err(
             "needs_confirmation",
-            format!("applico su {} il preview {} con {}?", p.base, &p.head[..p.head.len().min(10)], ids.join(", ")),
+            format!("apply to {} the preview {} with {}?", p.base, &p.head[..p.head.len().min(10)], ids.join(", ")),
         ));
     }
-    let stale = |why: String| err("stale_preview", format!("{why}: ripeti merge preview"));
+    let stale = |why: String| err("stale_preview", format!("{why}: run merge preview again"));
     if crate::repo::current_branch(&root).as_deref() != Some(p.base.as_str()) {
-        return Err(err("wrong_branch", format!("il repository deve essere sul branch base {}", p.base)));
+        return Err(err("wrong_branch", format!("the repository must be on the base branch {}", p.base)));
     }
     let dirty = task::dirty_files(&root).map_err(git_err)?;
     if !dirty.is_empty() {
-        return Err(err(
-            "dirty_tree",
-            format!("modifiche non committate: {}. Committale o mettile da parte", dirty.join(", ")),
-        ));
+        return Err(err("dirty_tree", format!("uncommitted changes: {}. Commit or stash them", dirty.join(", "))));
     }
     if merge::rev_parse(&root, &p.base).map_err(git_err)? != p.base_commit {
-        return Err(stale(format!("{} è avanzato dopo il preview", p.base)));
+        return Err(stale(format!("{} moved ahead after the preview", p.base)));
     }
     if merge::rev_parse(&root, merge::PREVIEW_REF).ok().as_deref() != Some(p.head.as_str()) {
-        return Err(stale(format!("{} non corrisponde al preview registrato", merge::PREVIEW_REF)));
+        return Err(stale(format!("{} does not match the recorded preview", merge::PREVIEW_REF)));
     }
     for (id, branch, head) in &p.steps {
         if merge::rev_parse(&root, branch).map_err(git_err)? != *head {
-            return Err(stale(format!("il branch di {id} è cambiato dopo il preview")));
+            return Err(stale(format!("the branch of {id} changed after the preview")));
         }
     }
     {
         let st = State::lock(shared);
         for (id, _, _) in &p.steps {
             if get(&st, &json!({"task": id}))?.state != APPROVED {
-                return Err(stale(format!("{id} non è più approvato")));
+                return Err(stale(format!("{id} is no longer approved")));
             }
         }
     }
@@ -276,12 +273,12 @@ fn apply(shared: &Shared, req: &Value) -> Res {
             let mut t = get(&st, &json!({"task": id}))?;
             let resolved = t.resolves.clone();
             t.state = MERGED.into();
-            record(&mut st, shared, USER, "merged", &t, vec![], format!("{} integrato in {}", t.id, p.base))?;
+            record(&mut st, shared, USER, "merged", &t, vec![], format!("{} merged into {}", t.id, p.base))?;
             merged.push(t.id.clone());
             if let Some(orig) = resolved {
                 let mut o = get(&st, &json!({"task": orig}))?;
                 o.state = MERGED.into();
-                let text = format!("{} integrato in {} tramite {}", o.id, p.base, t.id);
+                let text = format!("{} merged into {} via {}", o.id, p.base, t.id);
                 record(&mut st, shared, USER, "merged", &o, vec![], text)?;
                 merged.push(o.id.clone());
             }
@@ -290,7 +287,7 @@ fn apply(shared: &Shared, req: &Value) -> Res {
         st.save_snapshot(&shared.repo);
     }
     merge::delete_preview(&root);
-    // Pulizia: solo worktree senza modifiche non committate; i branch restano.
+    // Cleanup: only worktrees without uncommitted changes; branches stay.
     let warnings: Vec<String> = merged.iter().filter_map(|id| task::remove_worktree(&shared.repo, id).err()).collect();
     Ok(json!({"merged": merged, "head": p.head, "warnings": warnings}))
 }

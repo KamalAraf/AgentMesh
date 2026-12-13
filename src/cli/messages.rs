@@ -1,4 +1,4 @@
-//! Messaggi e agenti: say, inbox (anche come hook Stop), agents, add.
+//! Messages and agents: say, inbox (also as Stop hook), agents, add.
 
 use super::{Args, Fail, as_who, user};
 use crate::chat;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
     if a.pos.is_empty() {
-        return Err(Fail::Usage("say: manca il testo".into()));
+        return Err(Fail::Usage("say: missing text".into()));
     }
     let text = a.pos.join(" ");
     let mut req = json!({"op": "say", "text": text});
@@ -25,14 +25,14 @@ pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
     } else {
         let to: Vec<&str> =
             v["to"].as_array().map(|x| x.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let dest = if to.is_empty() { "pubblicato".to_string() } else { format!("→ {}", to.join(", ")) };
+        let dest = if to.is_empty() { "posted".to_string() } else { format!("→ {}", to.join(", ")) };
         println!("{} {dest}", v["id"].as_str().unwrap_or("?"));
     }
     Ok(())
 }
 
-/// Hook Stop di Claude Code: se ci sono menzioni nuove blocca la chiusura del turno e le passa
-/// al modello; altrimenti non fa nulla. Non deve mai impedire la chiusura per un errore.
+/// Claude Code Stop hook: if there are new mentions it blocks the end of the turn and passes them
+/// to the model; otherwise it does nothing. It must never block the end of the turn because of an error.
 fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
     use std::io::Read;
     let mut ignored = Vec::new();
@@ -49,7 +49,7 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
     };
     if let Ok(Some(text)) = run() {
         let reason = format!(
-            "Hai nuovi messaggi in AgentMesh. Leggili e rispondi con mesh_say (reply_to = id del messaggio) prima di chiudere:
+            "You have new messages in AgentMesh. Read them and reply with mesh_say (reply_to = message id) before finishing:
 {text}"
         );
         println!("{}", json!({"decision": "block", "reason": reason}));
@@ -60,7 +60,7 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
 pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let agent = a.pos.first().map(String::as_str);
     if a.has("hook") {
-        // Senza id (CLI avviata fuori da AgentMesh) l'hook non fa nulla: non deve mai disturbare.
+        // Without an id (CLI started outside AgentMesh) the hook does nothing: it must never disturb.
         return match crate::identity::explicit(agent).or_else(|| crate::identity::of_session(repo)) {
             Some(id) => inbox_hook(repo, &id),
             None => Ok(()),
@@ -81,7 +81,7 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let last = c.hello["last_seq"].as_u64().unwrap_or(0);
     match (a.num("before")?, agent) {
         (Some(b), _) => req["before_seq"] = json!(b),
-        // Senza agente: gli ultimi messaggi, come all'apertura della chat.
+        // Without an agent: the latest messages, as when opening the chat.
         (None, None) => {
             req["before_seq"] = json!(last + 1);
             if limit.is_none() {
@@ -98,7 +98,7 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let style = chat::Style { color: win::enable_ansi() };
     let msgs = v["messages"].as_array().cloned().unwrap_or_default();
     if msgs.is_empty() && agent.is_some() {
-        println!("nessun messaggio nuovo");
+        println!("no new messages");
     }
     for m in &msgs {
         if let Some(l) = chat::render(m, &style) {
@@ -106,17 +106,17 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
         }
     }
     if v["more"] == Value::Bool(true) {
-        println!("(altri messaggi disponibili: ripeti il comando)");
+        println!("(more messages available: repeat the command)");
     }
     Ok(())
 }
 
-/// Il riassunto dal broker; a broker spento, l'ultimo file scritto.
+/// The summary from the broker; with the broker stopped, the last file written.
 pub(super) fn summary(repo: &Repo, as_json: bool) -> Result<(), Fail> {
     let text = match user(repo).and_then(|mut c| Ok(c.call(json!({"op": "summary"}))?)) {
         Ok(v) => v["text"].as_str().unwrap_or("").to_string(),
         Err(Fail::Offline) => std::fs::read_to_string(repo.dir.join("AgentMesh-summary.md"))
-            .map_err(|_| Fail::Other("nessun riassunto: avvia AgentMesh con `agentmesh start`".into()))?,
+            .map_err(|_| Fail::Other("no summary: start AgentMesh with `agentmesh start`".into()))?,
         Err(e) => return Err(e),
     };
     if as_json {
@@ -135,7 +135,7 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
     }
     let list = v["agents"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        println!("nessun agente registrato (agentmesh add <id> --provider <p>)");
+        println!("no agents registered (agentmesh add <id> --provider <p>)");
     }
     for x in list {
         let w = &x["worker"];
@@ -146,7 +146,7 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
         let id = x["id"].as_str().unwrap_or("");
         let role = x["role"].as_str().map(|r| format!(" [{r}]")).unwrap_or_default();
         println!(
-            "{:<14} {:<10} {:<8} {:<12} cursore {}{}",
+            "{:<14} {:<10} {:<8} {:<12} cursor {}{}",
             id,
             x["provider"].as_str().unwrap_or(""),
             if x["online"] == Value::Bool(true) { "online" } else { "offline" },
@@ -156,25 +156,25 @@ pub(super) fn agents(repo: &Repo, as_json: bool) -> Result<(), Fail> {
         );
         let allow_all: Vec<&str> = w["allow_all"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !allow_all.is_empty() {
-            println!("  ATTENZIONE: il worker gira senza controllo dei permessi ({})", allow_all.join(" "));
+            println!("  WARNING: the worker runs without permission checks ({})", allow_all.join(" "));
         }
         if let Some(e) = w["error"].as_str() {
-            println!("  config del worker non valida: {e}");
+            println!("  invalid worker config: {e}");
         }
     }
     Ok(())
 }
 
 pub(super) fn add(repo: &Repo, a: &Args) -> Result<(), Fail> {
-    let id = a.pos.first().ok_or_else(|| Fail::Usage("add: manca l'agent-id".into()))?;
-    let provider = a.get("provider").ok_or_else(|| Fail::Usage("add: manca --provider".into()))?;
+    let id = a.pos.first().ok_or_else(|| Fail::Usage("add: missing agent-id".into()))?;
+    let provider = a.get("provider").ok_or_else(|| Fail::Usage("add: missing --provider".into()))?;
     let v = user(repo)?.call(json!({"op": "add", "agent": id, "provider": provider}))?;
     if a.has("json") {
         println!("{v}");
         return Ok(());
     }
     println!(
-        "agente {} registrato (provider {}). Il token è in .agentmesh/tokens.json, ignorato da git.",
+        "agent {} registered (provider {}). The token is in .agentmesh/tokens.json, ignored by git.",
         v["agent"].as_str().unwrap_or(id),
         provider
     );

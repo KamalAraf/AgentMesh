@@ -1,4 +1,4 @@
-//! Chat line-mode: una connessione per inviare, una in long-poll per ricevere.
+//! Line-mode chat: one connection to send, one in long-poll to receive.
 
 use crate::client::{Client, ClientError, Ident};
 use crate::repo::Repo;
@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead};
 
-/// `color` = output su console: colori ANSI e simboli Unicode. Fuori dalla console (pipe,
-/// file, output letto da un agente) solo ASCII, perché PowerShell decodifica le pipe con la
-/// codepage OEM e i simboli diventerebbero illeggibili.
+/// `color` = console output: ANSI colors and Unicode symbols. Outside the console (pipe,
+/// file, output read by an agent) ASCII only, because PowerShell decodes pipes with the
+/// OEM codepage and the symbols would become unreadable.
 pub struct Style {
     pub color: bool,
 }
@@ -35,7 +35,7 @@ impl Style {
     }
 }
 
-/// Una riga leggibile per un evento; None per gli eventi da non mostrare.
+/// One readable line for an event; None for events that are not shown.
 pub fn render(e: &Value, style: &Style) -> Option<String> {
     let time = win::local_hms(e["ts"].as_str().unwrap_or(""));
     let room = e["room"].as_str().map(|r| format!("#{r} ")).unwrap_or_default();
@@ -58,7 +58,7 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
             let suppressed = e["body"]["suppressed_to"]
                 .as_array()
                 .filter(|a| !a.is_empty())
-                .map(|_| style.warn(" [non consegnato: troppi hop]"))
+                .map(|_| style.warn(" [not delivered: too many hops]"))
                 .unwrap_or_default();
             format!(
                 "{} {}{}{}{}: {}{}{} {}",
@@ -78,17 +78,17 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
             "{} {} {}",
             style.dim(&time),
             style.accent("*"),
-            style.accent(&format!("{from} ha aggiornato il riassunto del progetto"))
+            style.accent(&format!("{from} updated the project summary"))
         ),
         "agent" => {
             let agent = e["body"]["agent"].as_str().unwrap_or("?");
             let what = match e["body"]["action"].as_str().unwrap_or("") {
-                "added" => format!("registrato ({})", e["body"]["provider"].as_str().unwrap_or("")),
-                "connected" => "connesso".to_string(),
-                "disconnected" => "disconnesso".to_string(),
+                "added" => format!("registered ({})", e["body"]["provider"].as_str().unwrap_or("")),
+                "connected" => "connected".to_string(),
+                "disconnected" => "disconnected".to_string(),
                 "role" => match e["body"]["role"].as_str() {
-                    Some(role) => format!("ha assunto il ruolo [{role}]"),
-                    None => "non ha più un ruolo".to_string(),
+                    Some(role) => format!("took the role [{role}]"),
+                    None => "no longer has a role".to_string(),
                 },
                 other => other.to_string(),
             };
@@ -109,14 +109,14 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
         "receipt" => {
             let msg = e["body"]["msg"].as_str().unwrap_or("?");
             let state = e["body"]["state"].as_str().unwrap_or("?");
-            style.dim(&format!("{time}   {} {msg} {state} a {from}", style.sym("·", "-")))
+            style.dim(&format!("{time}   {} {msg} {state} to {from}", style.sym("·", "-")))
         }
         _ => return None,
     };
     Some(line)
 }
 
-/// Una riga per task: id, stato, assegnatario, titolo e file.
+/// One line per task: id, state, assignee, title and files.
 pub fn task_line(t: &Value) -> String {
     format!(
         "{:<9} {:<15} {:<12} {}  [{}]{}",
@@ -125,23 +125,23 @@ pub fn task_line(t: &Value) -> String {
         t["assignee"].as_str().unwrap_or("-"),
         t["title"].as_str().unwrap_or(""),
         join(&t["paths"]),
-        t["role"].as_str().map(|r| format!(" ruolo [{r}]")).unwrap_or_default()
+        t["role"].as_str().map(|r| format!(" role [{r}]")).unwrap_or_default()
     )
 }
 
-/// Scheda completa di un task.
+/// Full card of a task.
 pub fn task_card(t: &Value) -> String {
     let mut out = format!("{} · {}", t["id"].as_str().unwrap_or("?"), t["title"].as_str().unwrap_or(""));
     let fields = [
-        ("stato", "state"),
-        ("assegnato", "assignee"),
+        ("state", "state"),
+        ("assignee", "assignee"),
         ("reviewer", "reviewer"),
-        ("ruolo", "role"),
-        ("motivo", "reason"),
-        ("fatto se", "done_when"),
+        ("role", "role"),
+        ("reason", "reason"),
+        ("done when", "done_when"),
         ("branch", "branch"),
         ("fork point", "fork_point"),
-        ("creato da", "created_by"),
+        ("created by", "created_by"),
     ];
     for (label, key) in fields {
         if let Some(v) = t[key].as_str().filter(|v| !v.is_empty()) {
@@ -150,7 +150,7 @@ pub fn task_card(t: &Value) -> String {
     }
     out += &format!("\n  {:<11}{}", "file", join(&t["paths"]));
     if t["depends_on"].as_array().is_some_and(|a| !a.is_empty()) {
-        out += &format!("\n  {:<11}{}", "dipende da", join(&t["depends_on"]));
+        out += &format!("\n  {:<11}{}", "depends on", join(&t["depends_on"]));
     }
     out
 }
@@ -163,7 +163,7 @@ fn print_agents(c: &mut Client) -> Result<(), ClientError> {
     let v = c.call(json!({"op": "agents"}))?;
     let list = v["agents"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        println!("nessun agente registrato (agentmesh add <id> --provider <p>)");
+        println!("no agents registered (agentmesh add <id> --provider <p>)");
     }
     for a in list {
         let id = a["id"].as_str().unwrap_or("");
@@ -221,12 +221,12 @@ fn annotate_stream_roles(messages: &mut [Value], roles: &mut HashMap<String, Str
     }
 }
 
-const HELP: &str = "Scrivi e premi Invio per pubblicare in #general; @agent-id per menzionare.\n\
-  /room <nome>   cambia stanza di scrittura      /reply <msg-N> <testo>   rispondi a un messaggio\n\
-  /agents        elenco agenti                   /status                  stato del broker\n\
-  /task ...      come `agentmesh task ...`, per esempio /task new \"titolo\" --paths src/net\n\
+const HELP: &str = "Type and press Enter to post in #general; @agent-id to mention.\n\
+  /room <name>   change the room you write in     /reply <msg-N> <text>    reply to a message\n\
+  /agents        list agents                     /status                  broker status\n\
+  /task ...      like `agentmesh task ...`, for example /task new \"title\" --paths src/net\n\
   /review ...    /merge preview    /merge apply --yes\n\
-  /quit          esci (il broker resta attivo)";
+  /quit          exit (the broker keeps running)";
 
 pub fn run(repo: &Repo) -> Result<(), String> {
     let style = Style { color: win::enable_ansi() };
@@ -235,7 +235,7 @@ pub fn run(repo: &Repo) -> Result<(), String> {
     let last = send.hello["last_seq"].as_u64().unwrap_or(0);
 
     println!("{}", style.bold(&format!("AgentMesh · {}", repo.root.display())));
-    println!("{}", style.dim("/help per i comandi, /quit per uscire"));
+    println!("{}", style.dim("/help for commands, /quit to exit"));
     let mut hist = send.call(json!({"op": "inbox", "before_seq": last + 1, "limit": 20})).map_err(|e| e.to_string())?;
     let roles = agent_roles(&mut send);
     if let Some(messages) = hist["messages"].as_array_mut() {
@@ -266,7 +266,7 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                 }
                 Err(e) => {
                     eprintln!("\n{e}");
-                    eprintln!("chat chiusa: il broker non è più raggiungibile");
+                    eprintln!("chat closed: the broker is no longer reachable");
                     std::process::exit(1);
                 }
             }
@@ -298,7 +298,7 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                 "status" => send.call(json!({"op": "status"})).map(|v| println!("{}", status_line(&v))),
                 "room" if !rest.trim().is_empty() => {
                     room = rest.trim().trim_start_matches('#').to_string();
-                    println!("{}", style.dim(&format!("ora scrivi in #{room}")));
+                    println!("{}", style.dim(&format!("now writing in #{room}")));
                     Ok(())
                 }
                 "reply" => match rest.trim().split_once(' ') {
@@ -306,12 +306,12 @@ pub fn run(repo: &Repo) -> Result<(), String> {
                         send.call(json!({"op": "say", "text": body, "room": room, "reply_to": id})).map(|_| ())
                     }
                     None => {
-                        println!("uso: /reply <msg-N> <testo>");
+                        println!("usage: /reply <msg-N> <text>");
                         Ok(())
                     }
                 },
                 _ => {
-                    println!("comando sconosciuto: /{name} (vedi /help)");
+                    println!("unknown command: /{name} (see /help)");
                     Ok(())
                 }
             }
@@ -332,7 +332,7 @@ pub fn status_line(v: &Value) -> String {
     let online: Vec<&str> =
         v["online"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     format!(
-        "broker pid {} · sessione {} · base {} · {} eventi · {} agenti ({} online: {}) · {} task ({} running) · attivo da {}s",
+        "broker pid {} · session {} · base {} · {} events · {} agents ({} online: {}) · {} tasks ({} running) · up for {}s",
         v["pid"],
         v["session_id"].as_str().unwrap_or("?"),
         v["base"].as_str().unwrap_or("?"),
@@ -353,11 +353,11 @@ mod tests {
     #[test]
     fn renders_role_tags_on_chat_and_agent_events() {
         let style = Style { color: false };
-        let message = json!({"kind": "chat", "from": "claude-1", "from_role": "reviewer", "body": {"text": "ciao"}});
-        assert!(render(&message, &style).unwrap().contains("[reviewer] claude-1: ciao"));
+        let message = json!({"kind": "chat", "from": "claude-1", "from_role": "reviewer", "body": {"text": "hello"}});
+        assert!(render(&message, &style).unwrap().contains("[reviewer] claude-1: hello"));
 
         let event = json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": "reviewer"}});
-        assert!(render(&event, &style).unwrap().contains("claude-1 ha assunto il ruolo [reviewer]"));
+        assert!(render(&event, &style).unwrap().contains("claude-1 took the role [reviewer]"));
     }
 
     #[test]
@@ -365,9 +365,9 @@ mod tests {
         let mut roles = HashMap::new();
         let mut messages = vec![
             json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": "reviewer"}}),
-            json!({"kind": "chat", "from": "claude-1", "body": {"text": "ciao"}}),
+            json!({"kind": "chat", "from": "claude-1", "body": {"text": "hello"}}),
             json!({"kind": "agent", "body": {"action": "role", "agent": "claude-1", "role": null}}),
-            json!({"kind": "chat", "from": "claude-1", "body": {"text": "ancora ciao"}}),
+            json!({"kind": "chat", "from": "claude-1", "body": {"text": "hello again"}}),
         ];
 
         annotate_stream_roles(&mut messages, &mut roles);

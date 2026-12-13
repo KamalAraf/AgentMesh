@@ -1,4 +1,4 @@
-//! Ciclo di vita del broker: start (anche staccato), stop e status.
+//! Broker lifecycle: start (also detached), stop and status.
 
 use super::{Args, Fail, user};
 use crate::chat;
@@ -9,14 +9,14 @@ use crate::win;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// Con `--json` non apre la chat: stampa pid e se il broker era già attivo.
-/// Avvio senza chat, per il bridge MCP: stessi controlli di `start`.
+/// Start without the chat, for the MCP bridge: same checks as `start`.
 pub(crate) fn start_detached(repo: &Repo) -> Result<u32, String> {
     repo::check_git_version(&repo.root)?;
     repo::check_tokens_ignored(repo)?;
     spawn_broker(repo).map_err(|f| f.message())
 }
 
+/// With `--json` it does not open the chat: it prints the pid and whether the broker was already running.
 pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
     repo::check_git_version(&repo.root)?;
     repo::check_tokens_ignored(repo)?;
@@ -33,12 +33,12 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
         return Ok(());
     }
     if already {
-        println!("AgentMesh è già attivo (pid {pid})");
+        println!("AgentMesh is already running (pid {pid})");
     } else {
-        println!("AgentMesh avviato in background (pid {pid}) per {}", repo.root.display());
+        println!("AgentMesh started in the background (pid {pid}) for {}", repo.root.display());
     }
     if a.has("background") {
-        println!("apri la chat con `agentmesh chat`, arresta con `agentmesh stop`");
+        println!("open the chat with `agentmesh chat`, stop with `agentmesh stop`");
         return Ok(());
     }
     chat::run(repo).map_err(Fail::Other)
@@ -46,8 +46,8 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
 
 fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
     use std::os::windows::process::CommandExt;
-    // Console invisibile (non DETACHED_PROCESS): i figli console del broker, come git, la ereditano
-    // invece di aprire ciascuno una finestra visibile.
+    // Invisible console (not DETACHED_PROCESS): the broker's console children, like git, inherit it
+    // instead of each opening a visible window.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::fs::create_dir_all(&repo.dir).map_err(|e| Fail::Other(e.to_string()))?;
@@ -63,7 +63,7 @@ fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
         .stderr(log)
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .map_err(|e| Fail::Other(format!("avvio del broker fallito: {e}")))?;
+        .map_err(|e| Fail::Other(format!("broker start failed: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match Client::connect(repo, &Ident::User) {
@@ -75,18 +75,18 @@ fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
             Err(e) => return Err(e.into()),
         }
         if let Ok(Some(status)) = child.try_wait() {
-            // Un altro `start` concorrente può aver vinto il lock: in quel caso ci si collega a lui.
+            // Another concurrent `start` may have won the lock: in that case connect to it.
             if let Ok(mut c) = Client::connect(repo, &Ident::User) {
                 let s = c.call(json!({"op": "status"}))?;
                 return Ok(s["pid"].as_u64().unwrap_or(0) as u32);
             }
             let detail = std::fs::read_to_string(&log_path).unwrap_or_default();
-            return Err(Fail::Other(format!("il broker è terminato subito ({status}): {}", detail.trim())));
+            return Err(Fail::Other(format!("the broker exited immediately ({status}): {}", detail.trim())));
         }
         if Instant::now() >= deadline {
-            return Err(Fail::Other(format!("il broker non risponde dopo 10 s; vedi {}", log_path.display())));
+            return Err(Fail::Other(format!("the broker does not respond after 10 s; see {}", log_path.display())));
         }
-        // Solo durante l'avvio: attesa breve finché la pipe esiste.
+        // Only during startup: short wait until the pipe exists.
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -98,7 +98,7 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
             if a.has("json") {
                 println!("{}", json!({"ok": true, "was_running": false}));
             } else {
-                println!("AgentMesh non è in esecuzione");
+                println!("AgentMesh is not running");
             }
             return Ok(());
         }
@@ -107,7 +107,7 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let timeout_s = match a.get("timeout") {
         Some(t) => Some(
             model::parse_duration_s(t)
-                .ok_or_else(|| Fail::Usage(format!("--timeout non valido: '{t}' (per esempio 90s, 10m, 1h)")))?,
+                .ok_or_else(|| Fail::Usage(format!("invalid --timeout: '{t}' (for example 90s, 10m, 1h)")))?,
         ),
         None => None,
     };
@@ -120,14 +120,14 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
             .map(|t| format!("{} ({})", t["id"].as_str().unwrap_or("?"), t["assignee"].as_str().unwrap_or("?")))
             .collect();
         if !waiting.is_empty() {
-            println!("attendo che finiscano: {} (Ctrl+C annulla il drain)", waiting.join(", "));
+            println!("waiting for them to finish: {} (Ctrl+C cancels the drain)", waiting.join(", "));
         }
     }
     let v = c.call(json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout_s": timeout_s}))?;
     if a.has("json") {
         println!("{v}");
     } else {
-        println!("AgentMesh arrestato");
+        println!("AgentMesh stopped");
     }
     Ok(())
 }

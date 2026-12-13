@@ -1,5 +1,5 @@
-//! Identità del repository e percorsi: un broker per repository, condiviso da sottocartelle,
-//! alias del percorso e worktree degli agenti.
+//! Repository identity and paths: one broker per repository, shared by subfolders,
+//! path aliases and agent worktrees.
 
 use crate::model::fnv1a64;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::process::Command;
 
 #[derive(Debug, Clone)]
 pub struct Repo {
-    /// Cartella del working tree principale.
+    /// Folder of the main working tree.
     pub root: PathBuf,
     /// `<root>/.agentmesh`
     pub dir: PathBuf,
@@ -26,21 +26,17 @@ impl Repo {
     }
 }
 
-/// Esegue git e restituisce stdout senza spazi finali.
+/// Runs git and returns stdout without trailing whitespace.
 pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .map_err(|e| format!("impossibile eseguire git: {e}"))?;
+    let out = Command::new("git").args(args).current_dir(cwd).output().map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
-/// `\\?\C:\x` -> `C:\x`, `\\?\UNC\srv\x` -> `\\srv\x`: i percorsi "verbatim" di canonicalize
-/// non piacciono a tutti i programmi (git compreso, come cartella di lavoro).
+/// `\\?\C:\x` -> `C:\x`, `\\?\UNC\srv\x` -> `\\srv\x`: the "verbatim" paths from canonicalize
+/// are not accepted by every program (git included, as a working directory).
 fn strip_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
@@ -52,15 +48,15 @@ fn strip_verbatim(p: &Path) -> PathBuf {
     }
 }
 
-/// Trova il repository a partire da `cwd`. L'identità usa la *common dir* di git, così un
-/// worktree degli agenti trova lo stesso broker del repository principale.
+/// Finds the repository starting from `cwd`. The identity uses git's *common dir*, so an
+/// agent worktree finds the same broker as the main repository.
 pub fn discover(cwd: &Path) -> Result<Repo, String> {
     let common = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .map_err(|_| "non sei in un repository git: AgentMesh lavora solo dentro un repository".to_string())?;
-    let canon = std::fs::canonicalize(&common).map_err(|e| format!("impossibile risolvere {common}: {e}"))?;
-    // Solo repository con `.git` come cartella: i repository bare e i submodule non sono supportati.
+        .map_err(|_| "not in a git repository: AgentMesh works only inside a repository".to_string())?;
+    let canon = std::fs::canonicalize(&common).map_err(|e| format!("cannot resolve {common}: {e}"))?;
+    // Only repositories with `.git` as a folder: bare repositories and submodules are not supported.
     if canon.file_name().and_then(|n| n.to_str()) != Some(".git") {
-        return Err(format!("repository non supportato (bare o submodule): {}", strip_verbatim(&canon).display()));
+        return Err(format!("unsupported repository (bare or submodule): {}", strip_verbatim(&canon).display()));
     }
     let key = canon.to_string_lossy().to_lowercase();
     let id = format!("{:016x}", fnv1a64(key.as_bytes()));
@@ -68,26 +64,26 @@ pub fn discover(cwd: &Path) -> Result<Repo, String> {
     Ok(Repo { dir: root.join(".agentmesh"), root, pipe_name: format!("agentmesh-{id}") })
 }
 
-/// AgentMesh usa `git merge-tree --write-tree`, disponibile da git 2.38.
+/// AgentMesh uses `git merge-tree --write-tree`, available since git 2.38.
 pub fn check_git_version(cwd: &Path) -> Result<(), String> {
     let v = git(cwd, &["--version"])?;
     let num = v.split_whitespace().nth(2).unwrap_or("");
     let mut parts = num.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     if (major, minor) < (2, 38) {
-        return Err(format!("serve git >= 2.38, trovato: {v}"));
+        return Err(format!("git >= 2.38 required, found: {v}"));
     }
     Ok(())
 }
 
-/// Righe che `start` aggiunge al .gitignore del progetto quando mancano.
-const GITIGNORE_BLOCK: &str = "# AgentMesh: stato locale (token, log, worktree); si versionano solo agentmesh.toml e i ruoli\n.agentmesh/*\n!.agentmesh/roles/\n!.agentmesh/agentmesh.toml\n";
-/// I file dei ruoli (regole e memoria) si condividono con git.
+/// Lines that `start` adds to the project's .gitignore when missing.
+const GITIGNORE_BLOCK: &str = "# AgentMesh: local state (tokens, logs, worktrees); only agentmesh.toml and the roles are versioned\n.agentmesh/*\n!.agentmesh/roles/\n!.agentmesh/agentmesh.toml\n";
+/// Role files (rules and memory) are shared through git.
 const ROLES_LINE: &str = "!.agentmesh/roles/";
 
-/// I token non devono mai finire in un commit. Se git non ignora `.agentmesh/`, AgentMesh aggiunge
-/// le sue righe in fondo al .gitignore del progetto (o lo crea). `start` rifiuta solo se i token
-/// restano visibili a git (per esempio perché già committati).
+/// Tokens must never end up in a commit. If git does not ignore `.agentmesh/`, AgentMesh appends
+/// its lines at the end of the project's .gitignore (or creates it). `start` refuses only if the tokens
+/// stay visible to git (for example because they were already committed).
 pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
     let ignored = || ignored_by_git(repo, ".agentmesh/tokens.json");
     let path = repo.root.join(".gitignore");
@@ -100,13 +96,13 @@ pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
         let gap = if current.is_empty() { "" } else { "\n" };
         std::fs::write(&path, format!("{current}{sep}{gap}{GITIGNORE_BLOCK}"))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        eprintln!("AgentMesh: aggiunte a .gitignore le righe per .agentmesh/ (ricordati di committarlo)");
+        eprintln!("AgentMesh: added the .agentmesh/ lines to .gitignore (remember to commit it)");
         if ignored() {
             return Ok(());
         }
     }
-    Err(".agentmesh/tokens.json è visibile a git (forse è già stato committato): toglilo con \
-`git rm --cached .agentmesh/tokens.json` e controlla le regole del .gitignore"
+    Err(".agentmesh/tokens.json is visible to git (maybe it was already committed): remove it with \
+`git rm --cached .agentmesh/tokens.json` and check the .gitignore rules"
         .to_string())
 }
 
@@ -114,8 +110,8 @@ fn ignored_by_git(repo: &Repo, path: &str) -> bool {
     Command::new("git").args(["check-ignore", "-q", path]).current_dir(&repo.root).status().is_ok_and(|s| s.success())
 }
 
-/// I file dei ruoli si versionano: se il blocco di una versione precedente li ignora, aggiunge
-/// la riga al .gitignore. Si chiama quando l'utente crea un ruolo; true se il file è cambiato.
+/// Role files are versioned: if the block from a previous version ignores them, adds
+/// the line to .gitignore. Called when the user creates a role; true if the file changed.
 pub fn version_roles(repo: &Repo) -> Result<bool, String> {
     let path = repo.root.join(".gitignore");
     let current = std::fs::read_to_string(&path).unwrap_or_default();

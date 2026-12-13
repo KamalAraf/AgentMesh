@@ -1,6 +1,6 @@
-//! Id dell'agente di una sessione CLI: dal flag `--agent`, dalla variabile `AGENTMESH_AGENT`
-//! oppure assegnato dal broker al bridge MCP (`<provider>-N`). L'hook della stessa sessione
-//! ritrova l'id automatico tramite il file del bridge e il processo CLI che li ha avviati entrambi.
+//! Agent id of a CLI session: from the `--agent` flag, the `AGENTMESH_AGENT` variable
+//! or assigned by the broker to the MCP bridge (`<provider>-N`). The hook of the same session
+//! finds the automatic id again through the bridge file and the CLI process that started both.
 
 use crate::client::{Client, ClientError, Ident};
 use crate::repo::Repo;
@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const AGENT_ENV: &str = "AGENTMESH_AGENT";
-/// Processi antenati considerati: CLI, eventuale shell intermedia, terminale.
+/// Ancestor processes considered: CLI, any intermediate shell, terminal.
 const ANCESTOR_DEPTH: usize = 8;
 
-/// Id esplicito: flag, altrimenti variabile d'ambiente.
+/// Explicit id: flag, otherwise environment variable.
 pub fn explicit(flag: Option<&str>) -> Option<String> {
     flag.map(String::from)
         .or_else(|| std::env::var(AGENT_ENV).ok())
@@ -20,13 +20,13 @@ pub fn explicit(flag: Option<&str>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Chiede al broker un id libero per il provider (registrandolo se serve).
+/// Asks the broker for a free id for the provider (registering it if needed).
 pub fn assign(repo: &Repo, provider: &str) -> Result<String, ClientError> {
     let v = Client::connect(repo, &Ident::User)?.call(json!({"op": "agent_auto", "provider": provider}))?;
-    v["agent"].as_str().map(String::from).ok_or_else(|| ClientError::Io("risposta di agent_auto senza id".into()))
+    v["agent"].as_str().map(String::from).ok_or_else(|| ClientError::Io("agent_auto response without an id".into()))
 }
 
-/// Il file con cui un bridge annuncia l'id ottenuto; si cancella quando il bridge termina.
+/// The file with which a bridge announces its assigned id; deleted when the bridge exits.
 pub struct BridgeFile(PathBuf);
 
 impl BridgeFile {
@@ -47,9 +47,9 @@ impl Drop for BridgeFile {
     }
 }
 
-/// Per l'hook: l'id del bridge avviato dalla stessa CLI. Si risale dal processo corrente e
-/// vince il primo antenato che compare tra gli antenati di un solo id (la CLI, non il terminale
-/// condiviso da più CLI).
+/// For the hook: the id of the bridge started by the same CLI. Walk up from the current process and
+/// the first ancestor that appears among the ancestors of a single id wins (the CLI, not the terminal
+/// shared by several CLIs).
 pub fn of_session(repo: &Repo) -> Option<String> {
     let mut owners: HashMap<u32, HashSet<String>> = HashMap::new();
     for entry in std::fs::read_dir(repo.dir.join("run")).ok()?.flatten() {

@@ -1,4 +1,4 @@
-//! Operazioni di gestione: identificazione, agenti, stato, registrazione e arresto.
+//! Management operations: identification, agents, status, registration and shutdown.
 
 use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, workers, write_atomic};
 use crate::task::Task;
@@ -6,9 +6,9 @@ use std::fs::File;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-/// Attesa massima di `stop --drain` se non indicata.
+/// Maximum wait of `stop --drain` if not given.
 const DEFAULT_DRAIN_S: u64 = 600;
-/// Quanto resta riservato un id automatico prima che il bridge apra la sessione.
+/// How long an automatic id stays reserved before the bridge opens the session.
 const RESERVATION: Duration = Duration::from_secs(30);
 use crate::model::{self, GENERAL, PROTOCOL_VERSION, SYSTEM, USER};
 use crate::win;
@@ -26,18 +26,18 @@ pub(super) fn hello(
         None => Who::User,
         Some(agent) => {
             if !st.agents.contains_key(agent) {
-                return Err(err("unknown_agent", format!("agente '{agent}' non registrato")));
+                return Err(err("unknown_agent", format!("agent '{agent}' not registered")));
             }
             let token = req["token"].as_str().unwrap_or("");
             if st.tokens.get(agent).map(String::as_str) != Some(token) {
-                return Err(err("bad_token", format!("token non valido per '{agent}'")));
+                return Err(err("bad_token", format!("invalid token for '{agent}'")));
             }
             if req["session"] == Value::Bool(true) {
                 if let Some(s) = st.sessions.get(agent) {
                     return Err(err(
                         "agent_already_connected",
                         format!(
-                            "'{agent}' ha già una sessione attiva (bridge pid {}); per due sessioni contemporanee usa id distinti, per esempio {}-2",
+                            "'{agent}' already has an active session (bridge pid {}); for two simultaneous sessions use distinct ids, for example {}-2",
                             s.pid,
                             model::alias_of(agent)
                         ),
@@ -109,7 +109,7 @@ pub(super) fn add(shared: &Shared, req: &Value) -> Res {
     let provider = valid_provider(req)?;
     let mut st = State::lock(shared);
     if st.agents.contains_key(id) {
-        return Err(err("agent_exists", format!("'{id}' è già registrato")));
+        return Err(err("agent_exists", format!("'{id}' is already registered")));
     }
     let (_, seq) = register(&mut st, shared, id, provider)?;
     Ok(json!({"agent": id, "provider": provider, "seq": seq}))
@@ -118,20 +118,20 @@ pub(super) fn add(shared: &Shared, req: &Value) -> Res {
 fn valid_provider(req: &Value) -> Result<&str, ApiError> {
     let provider = req["provider"].as_str().unwrap_or("");
     if provider.is_empty() || !provider.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-        return Err(err("bad_provider", "provider mancante o non valido (claude, copilot, opencode, ...)"));
+        return Err(err("bad_provider", "provider missing or invalid (claude, copilot, opencode, ...)"));
     }
     Ok(provider)
 }
 
-/// Registra l'agente e ne salva il token; restituisce token e seq dell'evento.
+/// Register the agent and save its token; returns the token and the event seq.
 fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result<(String, u64), ApiError> {
-    // `@nome` deve restare non ambiguo: un id o un alias uguale a un ruolo ne ruberebbe le menzioni.
+    // `@name` must stay unambiguous: an id or alias equal to a role would steal its mentions.
     for name in [id, model::alias_of(id)] {
         if super::roles::exists(shared, name) {
             return Err(err(
                 "role_conflict",
                 format!(
-                    "'{name}' è il nome di un ruolo: rinomina il ruolo (agentmesh role rm {name}) o scegli un altro id"
+                    "'{name}' is the name of a role: rename the role (agentmesh role rm {name}) or choose another id"
                 ),
             ));
         }
@@ -153,19 +153,19 @@ fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result
     Ok((token, env.seq))
 }
 
-/// Id automatico per un bridge senza id: il primo `<provider>-N` registrato e non connesso,
-/// altrimenti uno nuovo. Resta riservato finché il bridge non apre la sessione.
+/// Automatic id for a bridge without an id: the first registered `<provider>-N` that is not
+/// connected, otherwise a new one. It stays reserved until the bridge opens the session.
 pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
     let provider = valid_provider(req)?;
     let mut st = State::lock(shared);
     let (id, token, created) = auto_id(&mut st, shared, provider)?;
-    // L'id va a una sessione interattiva: non è più un aiutante con worker.
+    // The id goes to an interactive session: it is no longer a helper with a worker.
     st.spawned.remove(&id);
     Ok(json!({"agent": id, "token": token, "created": created}))
 }
 
-/// Il primo `<provider>-N` registrato, non connesso, senza worker vivo né riservato; altrimenti
-/// uno nuovo. Lo riserva (finché la sessione non si apre) e restituisce id, token e se è nuovo.
+/// The first registered `<provider>-N` that is not connected, has no live worker and is not
+/// reserved; otherwise a new one. It reserves it (until the session opens) and returns id, token and whether it is new.
 pub(super) fn auto_id(st: &mut State, shared: &Shared, provider: &str) -> Result<(String, String, bool), ApiError> {
     st.reserved.retain(|_, at| at.elapsed() < RESERVATION);
     let prefix = format!("{provider}-");
@@ -178,7 +178,7 @@ pub(super) fn auto_id(st: &mut State, shared: &Shared, provider: &str) -> Result
     let (id, token, created) = match free {
         Some(id) => {
             let token =
-                st.tokens.get(&id).cloned().ok_or_else(|| err("io_error", format!("token di '{id}' mancante")))?;
+                st.tokens.get(&id).cloned().ok_or_else(|| err("io_error", format!("token of '{id}' missing")))?;
             (id, token, false)
         }
         None => {
@@ -196,20 +196,20 @@ pub(super) fn provider_of(st: &State, agent: &str) -> Option<String> {
     st.agents.get(agent).map(|a| a.provider.clone())
 }
 
-/// Arresto. Con task running: senza opzioni rifiuta, `force` li blocca (worktree e lease
-/// intatti), `drain` aspetta che escano da running; se scade il timeout o il client sparisce
-/// (Ctrl+C) il drain si annulla e il broker resta operativo.
+/// Shutdown. With running tasks: without options it refuses, `force` blocks them (worktree and
+/// lease untouched), `drain` waits for them to leave running; if the timeout expires or the client
+/// disappears (Ctrl+C) the drain is cancelled and the broker stays operational.
 pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
     let (drain, force) = (req["drain"] == Value::Bool(true), req["force"] == Value::Bool(true));
     if drain && force {
-        return Err(err("bad_request", "usa --drain oppure --force, non entrambi"));
+        return Err(err("bad_request", "use --drain or --force, not both"));
     }
     {
         let mut st = State::lock(shared);
         let running = tasks::running(&st);
         if !running.is_empty() {
             if force {
-                tasks::block_all_running(&mut st, shared, "stop forzato")?;
+                tasks::block_all_running(&mut st, shared, "forced stop")?;
             } else if drain {
                 st.draining = true;
                 tasks::announce_drain(&mut st, shared)?;
@@ -217,7 +217,7 @@ pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
                 return Err(err(
                     "tasks_running",
                     format!(
-                        "task in corso: {}. Usa stop --drain (attende che finiscano) o stop --force (li blocca)",
+                        "tasks in progress: {}. Use stop --drain (waits for them to finish) or stop --force (blocks them)",
                         describe(&running)
                     ),
                 ));
@@ -232,7 +232,7 @@ pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
     st.stopping = true;
     st.append(shared, "system", SYSTEM, |e| {
         e.room = Some(GENERAL.into());
-        e.body = json!({"text": "broker arrestato"});
+        e.body = json!({"text": "broker stopped"});
     })
     .map_err(io_err)?;
     let _ = st.log.sync();
@@ -245,8 +245,8 @@ fn describe(tasks: &[Task]) -> String {
     tasks.iter().map(|t| format!("{} ({})", t.id, t.assignee.as_deref().unwrap_or("?"))).collect::<Vec<_>>().join(", ")
 }
 
-/// Attende che nessun task sia running. Ogni evento sveglia la Condvar; il keepalive scopre
-/// un client sparito. In caso di timeout o abbandono il drain si annulla.
+/// Wait until no task is running. Every event wakes the Condvar; the keepalive detects
+/// a client that is gone. On timeout or abandonment the drain is cancelled.
 fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), ApiError> {
     let mut st = State::lock(shared);
     loop {
@@ -256,7 +256,7 @@ fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), A
         }
         let now = Instant::now();
         let abandoned = if now >= deadline {
-            Some(format!("drain scaduto, task ancora running: {}", describe(&running)))
+            Some(format!("drain timed out, tasks still running: {}", describe(&running)))
         } else {
             let (g, t) = shared.cv.wait_timeout(st, (deadline - now).min(KEEPALIVE)).unwrap_or_else(|p| p.into_inner());
             st = g;
@@ -270,14 +270,14 @@ fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), A
                     )
                     .is_err();
                 st = State::lock(shared);
-                gone.then(|| "drain annullato dall'utente".to_string())
+                gone.then(|| "drain cancelled by the user".to_string())
             } else {
                 None
             }
         };
         if let Some(why) = abandoned {
             st.draining = false;
-            let text = format!("{why}: il broker resta attivo e accetta di nuovo claim");
+            let text = format!("{why}: the broker stays active and accepts claims again");
             st.append(shared, "system", SYSTEM, |e| {
                 e.room = Some(GENERAL.into());
                 e.to = vec![USER.into()];

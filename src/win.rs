@@ -1,5 +1,5 @@
-//! Tutto il codice Windows/unsafe in un posto: named pipe con ACL, SID utente,
-//! numeri casuali crittografici, ora locale, Job Object dei worker.
+//! All Windows/unsafe code in one place: named pipes with ACL, user SID,
+//! cryptographic random numbers, local time, worker Job Objects.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -43,7 +43,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn from_wide_ptr(p: *const u16) -> String {
     let mut len = 0;
-    // SAFETY: p è una stringa wide terminata da 0 restituita dall'API.
+    // SAFETY: p is a 0-terminated wide string returned by the API.
     unsafe {
         while *p.add(len) != 0 {
             len += 1;
@@ -56,9 +56,9 @@ pub fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
-/// SID testuale dell'utente del processo, per esempio `S-1-5-21-…`.
+/// Text SID of the process user, for example `S-1-5-21-…`.
 pub fn current_user_sid() -> io::Result<String> {
-    // SAFETY: chiamate Win32 con buffer dimensionati come richiesto dall'API; handle chiuso.
+    // SAFETY: Win32 calls with buffers sized as the API requires; handle closed.
     unsafe {
         let mut token: HANDLE = null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -66,7 +66,7 @@ pub fn current_user_sid() -> io::Result<String> {
         }
         let mut len = 0u32;
         GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
-        // Buffer di u64 per avere l'allineamento corretto per TOKEN_USER.
+        // u64 buffer to get the correct alignment for TOKEN_USER.
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
         let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
         CloseHandle(token);
@@ -84,13 +84,13 @@ pub fn current_user_sid() -> io::Result<String> {
     }
 }
 
-/// Descrittore di sicurezza: accesso completo solo all'utente corrente, nessun altro
-/// (il DACL predefinito di una pipe darebbe lettura a Everyone e agli anonimi).
+/// Security descriptor: full access for the current user only, nobody else
+/// (the default DACL of a pipe would give read access to Everyone and anonymous users).
 pub struct PipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
-// SAFETY: il descrittore è memoria immutabile allocata da LocalAlloc, usata solo in lettura.
+// SAFETY: the descriptor is immutable memory allocated by LocalAlloc, only ever read.
 unsafe impl Send for PipeSecurity {}
 unsafe impl Sync for PipeSecurity {}
 
@@ -98,7 +98,7 @@ impl PipeSecurity {
     pub fn current_user_only() -> io::Result<PipeSecurity> {
         let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: sddl è terminata da 0; sd viene liberato in Drop.
+        // SAFETY: sddl is 0-terminated; sd is freed in Drop.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut())
         };
@@ -111,15 +111,15 @@ impl PipeSecurity {
 
 impl Drop for PipeSecurity {
     fn drop(&mut self) {
-        // SAFETY: allocato da ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
         unsafe {
             LocalFree(self.sd);
         }
     }
 }
 
-/// Crea un'istanza server della pipe. Con `first = true` fallisce se la pipe esiste già:
-/// è il lock del singleton (nessun lock file).
+/// Creates a server instance of the pipe. With `first = true` it fails if the pipe already exists:
+/// this is the singleton lock (no lock file).
 pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::Result<File> {
     let path = wide(&pipe_path(name));
     let attrs = SECURITY_ATTRIBUTES {
@@ -128,7 +128,7 @@ pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::
         bInheritHandle: 0,
     };
     let open_mode = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-    // SAFETY: parametri validi; l'handle passa a File che lo chiude.
+    // SAFETY: valid parameters; the handle goes to File, which closes it.
     let h = unsafe {
         CreateNamedPipeW(
             path.as_ptr(),
@@ -144,13 +144,13 @@ pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::
     if h == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: handle valido e posseduto da noi.
+    // SAFETY: valid handle owned by us.
     Ok(unsafe { File::from_raw_handle(h) })
 }
 
-/// Attende (bloccando, senza consumare CPU) che un client si colleghi all'istanza.
+/// Waits (blocking, without using CPU) for a client to connect to the instance.
 pub fn wait_for_client(pipe: &File) -> io::Result<()> {
-    // SAFETY: handle di pipe valido, I/O sincrono.
+    // SAFETY: valid pipe handle, synchronous I/O.
     let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
     if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
         return Err(io::Error::last_os_error());
@@ -158,15 +158,15 @@ pub fn wait_for_client(pipe: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Assicura che i dati scritti siano letti dal client prima di chiudere.
+/// Ensures the written data is read by the client before closing.
 pub fn flush_pipe(pipe: &File) {
-    // SAFETY: handle valido.
+    // SAFETY: valid handle.
     unsafe {
         FlushFileBuffers(pipe.as_raw_handle());
     }
 }
 
-/// Si collega al broker. NotFound = nessun broker in ascolto.
+/// Connects to the broker. NotFound = no broker listening.
 pub fn connect_pipe(name: &str) -> io::Result<File> {
     let path = pipe_path(name);
     let wpath = wide(&path);
@@ -175,8 +175,8 @@ pub fn connect_pipe(name: &str) -> io::Result<File> {
         match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) => return Ok(f),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline => {
-                // Tutte le istanze occupate: si aspetta che il broker ne crei una nuova.
-                // SAFETY: stringa terminata da 0.
+                // All instances busy: wait for the broker to create a new one.
+                // SAFETY: 0-terminated string.
                 unsafe {
                     WaitNamedPipeW(wpath.as_ptr(), 1000);
                 }
@@ -188,7 +188,7 @@ pub fn connect_pipe(name: &str) -> io::Result<File> {
 
 pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    // SAFETY: buffer di n byte; nessun handle di algoritmo con il flag system-preferred.
+    // SAFETY: n-byte buffer; no algorithm handle with the system-preferred flag.
     let status = unsafe { BCryptGenRandom(null_mut(), buf.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if status != 0 {
         return Err(io::Error::other(format!("BCryptGenRandom: 0x{status:08x}")));
@@ -200,7 +200,7 @@ pub fn random_hex(nbytes: usize) -> io::Result<String> {
     Ok(random_bytes(nbytes)?.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `2026-12-09T08:46:39Z` -> `09:46:39` nell'ora locale (ora legale inclusa).
+/// `2026-12-09T08:46:39Z` -> `09:46:39` in local time (daylight saving included).
 pub fn local_hms(ts: &str) -> String {
     let Some((y, mo, d, h, mi, s)) = crate::model::parse_rfc3339(ts) else {
         return ts.to_string();
@@ -216,21 +216,21 @@ pub fn local_hms(ts: &str) -> String {
         wMilliseconds: 0,
     };
     let mut local = utc;
-    // SAFETY: strutture valide; null = fuso orario corrente.
+    // SAFETY: valid structures; null = current time zone.
     if unsafe { SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) } == 0 {
         local = utc;
     }
     format!("{:02}:{:02}:{:02}", local.wHour, local.wMinute, local.wSecond)
 }
 
-/// Rende non ereditabili stdin/stdout/stderr di questo processo. Va chiamata prima di lanciare
-/// il broker staccato: altrimenti il broker erediterebbe la pipe da cui chi ha eseguito `start`
-/// legge l'output (un test, il tool Bash di un agente) e quel lettore non vedrebbe mai la fine.
+/// Makes stdin/stdout/stderr of this process non-inheritable. Call it before launching
+/// the detached broker: otherwise the broker would inherit the pipe from which whoever ran `start`
+/// reads the output (a test, an agent's Bash tool) and that reader would never see the end.
 pub fn stop_inheriting_std_handles() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        // SAFETY: handle standard del processo; si cambia solo il flag di ereditarietà.
+        // SAFETY: standard handles of the process; only the inheritance flag is changed.
         unsafe {
             let h = GetStdHandle(which);
             if !h.is_null() && h != INVALID_HANDLE_VALUE {
@@ -240,12 +240,12 @@ pub fn stop_inheriting_std_handles() {
     }
 }
 
-/// Attiva i colori ANSI nella console; restituisce false se l'output non è una console.
+/// Enables ANSI colors in the console; returns false if the output is not a console.
 pub fn enable_ansi() -> bool {
     use windows_sys::Win32::System::Console::{
         ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
     };
-    // SAFETY: handle standard del processo; nessuna memoria coinvolta.
+    // SAFETY: standard handle of the process; no memory involved.
     unsafe {
         let h = GetStdHandle(STD_OUTPUT_HANDLE);
         let mut mode = 0;
@@ -256,13 +256,13 @@ pub fn enable_ansi() -> bool {
     }
 }
 
-/// Job Object con un worker e tutti i suoi discendenti. Chiuderlo (anche per un crash del
-/// broker) li termina tutti: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Job Object holding a worker and all its descendants. Closing it (even because the
+/// broker crashed) terminates them all: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 pub struct Job(OwnedHandle);
 
 impl Job {
     pub fn new() -> io::Result<Job> {
-        // SAFETY: handle appena creato e posseduto da OwnedHandle; struttura inizializzata a zero.
+        // SAFETY: handle just created and owned by OwnedHandle; structure zero-initialized.
         unsafe {
             let h = CreateJobObjectW(null(), null());
             if h.is_null() {
@@ -280,22 +280,22 @@ impl Job {
     }
 
     pub fn assign(&self, process: &impl AsRawHandle) -> io::Result<()> {
-        // SAFETY: entrambi gli handle sono validi per la durata della chiamata.
+        // SAFETY: both handles are valid for the duration of the call.
         if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
-    /// Termina tutti i processi del job.
+    /// Terminates all processes in the job.
     pub fn terminate(&self) {
-        // SAFETY: handle valido; un job già vuoto non è un errore.
+        // SAFETY: valid handle; an already empty job is not an error.
         unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
     }
 
-    /// Processi ancora vivi nel job (0 se l'informazione non è disponibile).
+    /// Processes still alive in the job (0 if the information is not available).
     pub fn active_processes(&self) -> u32 {
-        // SAFETY: buffer della dimensione dichiarata.
+        // SAFETY: buffer of the declared size.
         unsafe {
             let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
             let size = std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32;
@@ -311,10 +311,10 @@ impl Job {
     }
 }
 
-/// Riprende i thread di un processo avviato con `CREATE_SUSPENDED` (la std non espone l'handle
-/// del thread principale, quindi lo si trova con Toolhelp).
+/// Resumes the threads of a process started with `CREATE_SUSPENDED` (std does not expose the handle
+/// of the main thread, so it is found with Toolhelp).
 pub fn resume_process(pid: u32) -> io::Result<()> {
-    // SAFETY: snapshot e thread aperti qui e chiusi prima di uscire; THREADENTRY32 con dwSize.
+    // SAFETY: snapshot and threads opened here and closed before returning; THREADENTRY32 with dwSize.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -337,24 +337,24 @@ pub fn resume_process(pid: u32) -> io::Result<()> {
             more = Thread32Next(snap.as_raw_handle(), &mut entry) != 0;
         }
         if resumed == 0 {
-            return Err(io::Error::other(format!("nessun thread da riprendere per il processo {pid}")));
+            return Err(io::Error::other(format!("no thread to resume for process {pid}")));
         }
     }
     Ok(())
 }
 
-/// Attende la fine di un processo fino a `timeout`; true se è terminato.
+/// Waits for a process to end, up to `timeout`; true if it has exited.
 pub fn wait_process(process: &impl AsRawHandle, timeout: Duration) -> bool {
     let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-    // SAFETY: handle di processo valido per la durata della chiamata.
+    // SAFETY: process handle valid for the duration of the call.
     unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
 }
 
-/// Catena dei processi antenati di `pid`, dal padre in su (al massimo `depth`). Un pid riusato
-/// può creare cicli apparenti: ci si ferma al primo ripetuto.
+/// Chain of ancestor processes of `pid`, from the parent upward (at most `depth`). A reused pid
+/// can create apparent cycles: stop at the first repeated one.
 pub fn ancestors(pid: u32, depth: usize) -> Vec<u32> {
     let mut parent = std::collections::HashMap::new();
-    // SAFETY: snapshot aperto qui e chiuso da OwnedHandle; PROCESSENTRY32W con dwSize.
+    // SAFETY: snapshot opened here and closed by OwnedHandle; PROCESSENTRY32W with dwSize.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -383,9 +383,9 @@ pub fn ancestors(pid: u32, depth: usize) -> Vec<u32> {
     chain
 }
 
-/// true se il processo esiste ed è ancora in esecuzione.
+/// true if the process exists and is still running.
 pub fn process_alive(pid: u32) -> bool {
-    // SAFETY: handle aperto e chiuso qui.
+    // SAFETY: handle opened and closed here.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -398,7 +398,7 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// PATH con `dir` in fondo, oppure None se c'è già (confronto senza maiuscole né `\` finale).
+/// PATH with `dir` appended, or None if it is already there (comparison ignores case and a trailing `\`).
 pub fn path_with(current: &str, dir: &str) -> Option<String> {
     let norm = |p: &str| p.trim().trim_end_matches(['\\', '/']).to_lowercase();
     if current.split(';').any(|p| norm(p) == norm(dir)) {
@@ -408,9 +408,9 @@ pub fn path_with(current: &str, dir: &str) -> Option<String> {
     Some(if base.is_empty() { dir.to_string() } else { format!("{base};{dir}") })
 }
 
-/// Aggiunge `dir` al PATH dell'utente (HKCU\Environment, niente permessi di amministratore).
-/// Il tipo del valore resta quello che era, così le voci con %VARIABILI% continuano a funzionare.
-/// Restituisce false se c'era già. I terminali già aperti vedono il cambio solo se riaperti.
+/// Adds `dir` to the user's PATH (HKCU\Environment, no administrator rights).
+/// The value type stays what it was, so entries with %VARIABLES% keep working.
+/// Returns false if it was already there. Terminals already open see the change only if reopened.
 pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
@@ -424,11 +424,11 @@ pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
     let check = |rc: u32| if rc == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(rc as i32)) };
     let (subkey, name) = (wide("Environment"), wide("Path"));
     let mut key: HKEY = null_mut();
-    // SAFETY: argomenti validi; la chiave si chiude sempre prima di uscire.
+    // SAFETY: valid arguments; the key is always closed before returning.
     check(unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut key) })?;
     let result = (|| -> io::Result<bool> {
         let (mut kind, mut size) = (REG_EXPAND_SZ, 0u32);
-        // SAFETY: prima chiamata solo per la dimensione, seconda in un buffer di quella dimensione.
+        // SAFETY: first call only for the size, second into a buffer of that size.
         let rc = unsafe { RegQueryValueExW(key, name.as_ptr(), null(), &mut kind, null_mut(), &mut size) };
         let current = if rc == ERROR_FILE_NOT_FOUND {
             kind = REG_EXPAND_SZ;
@@ -447,12 +447,12 @@ pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
         check(unsafe { RegSetValueExW(key, name.as_ptr(), 0, kind, data.as_ptr().cast(), (data.len() * 2) as u32) })?;
         Ok(true)
     })();
-    // SAFETY: chiave aperta sopra.
+    // SAFETY: key opened above.
     unsafe { RegCloseKey(key) };
     if result.as_ref().is_ok_and(|added| *added) {
-        // Avvisa Esplora risorse: i nuovi terminali aperti da lì vedono subito il PATH nuovo.
+        // Notify Explorer: new terminals opened from there see the new PATH right away.
         let env = wide("Environment");
-        // SAFETY: messaggio standard con una stringa valida per tutta la chiamata.
+        // SAFETY: standard message with a string valid for the whole call.
         unsafe {
             SendMessageTimeoutW(
                 HWND_BROADCAST,
@@ -486,7 +486,7 @@ mod tests {
         let name = format!("agentmesh-test-{}", random_hex(8).unwrap());
         let sec = PipeSecurity::current_user_only().unwrap();
         let server = create_pipe_instance(&name, &sec, true).unwrap();
-        // Seconda istanza "first": deve fallire, è il lock del singleton.
+        // Second "first" instance: must fail, it is the singleton lock.
         assert!(create_pipe_instance(&name, &sec, true).is_err());
         let n2 = name.clone();
         let t = std::thread::spawn(move || {
@@ -521,6 +521,6 @@ mod tests {
     fn path_is_extended_only_once() {
         assert_eq!(path_with("", "C:\\a").as_deref(), Some("C:\\a"));
         assert_eq!(path_with("C:\\x;", "C:\\a").as_deref(), Some("C:\\x;C:\\a"));
-        assert_eq!(path_with("C:\\x;c:\\A\\;%USERPROFILE%\\b", "C:\\a"), None, "già presente");
+        assert_eq!(path_with("C:\\x;c:\\A\\;%USERPROFILE%\\b", "C:\\a"), None, "already present");
     }
 }

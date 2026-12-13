@@ -1,15 +1,15 @@
-//! Logica pura di AgentMesh: niente I/O, solo dati e regole. Qui vivono i test principali.
+//! Pure AgentMesh logic: no I/O, only data and rules. The main tests live here.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Limite di un frame (una riga NDJSON) su pipe e su disco.
+/// Limit of one frame (one NDJSON line) on pipes and on disk.
 pub const MAX_FRAME: usize = 64 * 1024;
-/// Limite del testo di un messaggio di chat.
+/// Limit of the text of a chat message.
 pub const MAX_TEXT: usize = 32 * 1024;
-/// Limite complessivo di una risposta di inbox.
+/// Overall limit of an inbox response.
 pub const MAX_RESPONSE: usize = 256 * 1024;
 pub const MAX_HOPS: u32 = 6;
 pub const MAX_FANOUT: usize = 5;
@@ -17,7 +17,7 @@ pub const USER: &str = "user";
 pub const SYSTEM: &str = "system";
 pub const GENERAL: &str = "general";
 
-/// L'unico envelope: chat, task, receipt ed eventi di sistema hanno questa forma.
+/// The only envelope: chat, task, receipt and system events all have this shape.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Envelope {
     pub v: u32,
@@ -55,31 +55,31 @@ pub fn parse_msg_id(id: &str) -> Option<u64> {
     id.strip_prefix("msg-")?.parse().ok()
 }
 
-/// ID agente: minuscole, cifre e trattini, 1-32 caratteri, non riservato.
+/// Agent ID: lowercase letters, digits and hyphens, 1-32 characters, not reserved.
 pub fn validate_agent_id(id: &str) -> Result<(), String> {
     let ok_chars = id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     let starts_ok = id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     if id.is_empty() || id.len() > 32 || !ok_chars || !starts_ok || id.ends_with('-') {
-        return Err(format!("agent_id non valido: '{id}' (usa minuscole, cifre e '-', per esempio claude-1)"));
+        return Err(format!("invalid agent_id: '{id}' (use lowercase letters, digits and '-', for example claude-1)"));
     }
     if matches!(id, "user" | "system" | "all") {
-        return Err(format!("agent_id riservato: '{id}'"));
+        return Err(format!("reserved agent_id: '{id}'"));
     }
     Ok(())
 }
 
-/// Nome di un ruolo: stesse regole dell'id agente e diverso da id e alias degli agenti,
-/// così `@nome` resta non ambiguo.
+/// Name of a role: same rules as the agent id, and different from agent ids and aliases,
+/// so `@name` stays unambiguous.
 pub fn validate_role(name: &str, agents: &[String]) -> Result<(), String> {
     validate_agent_id(name)
-        .map_err(|_| format!("ruolo non valido: '{name}' (usa minuscole, cifre e '-', per esempio tester)"))?;
+        .map_err(|_| format!("invalid role: '{name}' (use lowercase letters, digits and '-', for example tester)"))?;
     if agents.iter().any(|a| a == name || alias_of(a) == name) {
-        return Err(format!("'{name}' è già l'id o l'alias di un agente: scegli un altro nome"));
+        return Err(format!("'{name}' is already an agent's id or alias: choose another name"));
     }
     Ok(())
 }
 
-/// Alias di un agente: l'id senza il suffisso numerico finale (`claude-1` -> `claude`).
+/// Alias of an agent: the id without the trailing numeric suffix (`claude-1` -> `claude`).
 pub fn alias_of(id: &str) -> &str {
     match id.rsplit_once('-') {
         Some((head, tail)) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
@@ -87,8 +87,8 @@ pub fn alias_of(id: &str) -> &str {
     }
 }
 
-/// Estrae le menzioni `@nome` dal testo, ignorando gli span di codice tra backtick
-/// (decoratori Python, scope npm come `@types/node`) e gli indirizzi email.
+/// Extracts `@name` mentions from the text, ignoring code spans between backticks
+/// (Python decorators, npm scopes like `@types/node`) and email addresses.
 pub fn parse_mentions(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let chars: Vec<char> = text.chars().collect();
@@ -133,21 +133,21 @@ impl std::fmt::Display for MentionError {
             MentionError::Unknown(t) => {
                 write!(
                     f,
-                    "@{t}: agente o ruolo inesistente o senza agenti (vedi `agents`; per scrivere una @ letterale usa i backtick)"
+                    "@{t}: unknown agent or role, or a role with no agents (see `agents`; to write a literal @ use backticks)"
                 )
             }
             MentionError::Ambiguous(t, opts) => {
-                write!(f, "@{t} è ambiguo, scegli uno di: {}", opts.join(", "))
+                write!(f, "@{t} is ambiguous, choose one of: {}", opts.join(", "))
             }
             MentionError::FanoutExceeded(n) => {
-                write!(f, "troppi destinatari ({n}): il limite è {MAX_FANOUT}")
+                write!(f, "too many recipients ({n}): the limit is {MAX_FANOUT}")
             }
         }
     }
 }
 
-/// Trasforma le menzioni in destinatari. `@all` = tutti gli agenti tranne il mittente;
-/// `@ruolo` = gli agenti con quel ruolo (`roles`: coppie agente, ruolo), dopo id e alias.
+/// Turns mentions into recipients. `@all` = all agents except the sender;
+/// `@role` = the agents with that role (`roles`: agent, role pairs), after id and alias.
 pub fn resolve_mentions(
     tokens: &[String],
     agents: &[String],
@@ -193,8 +193,8 @@ pub fn resolve_mentions(
     Ok(to)
 }
 
-/// Hop di un nuovo messaggio: 0 se lo scrive l'utente o non risponde a nulla,
-/// altrimenti hop del messaggio a cui risponde + 1 (anti ping-pong tra agenti).
+/// Hop of a new message: 0 if the user writes it or it replies to nothing,
+/// otherwise the hop of the message it replies to + 1 (anti ping-pong between agents).
 pub fn hop_for(from: &str, parent_hop: Option<u32>) -> u32 {
     if from == USER {
         return 0;
@@ -202,28 +202,28 @@ pub fn hop_for(from: &str, parent_hop: Option<u32>) -> u32 {
     parent_hop.map_or(0, |h| h + 1)
 }
 
-/// Iscrizione di un agente a una stanza: riceve i messaggi della stanza con seq > joined_seq.
+/// An agent's subscription to a room: it receives the room's messages with seq > joined_seq.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Subscription {
     pub room: String,
     pub joined_seq: u64,
 }
 
-/// Lo stream di un agente: la chat delle sue stanze (dopo l'iscrizione) più i messaggi, gli
-/// avvisi di sistema e gli eventi dei task indirizzati a lui, mai i suoi stessi messaggi.
+/// An agent's stream: the chat of its rooms (after the subscription) plus the messages,
+/// system notices and task events addressed to it, never its own messages.
 pub fn in_agent_stream(env: &Envelope, agent: &str, subs: &[Subscription]) -> bool {
     if env.from == agent || !matches!(env.kind.as_str(), "chat" | "system" | "task") {
         return false;
     }
-    // Messaggio fermato dal limite di hop: resta nel log per l'utente, mai agli agenti.
+    // Message stopped by the hop limit: it stays in the log for the user, never reaches agents.
     if env.body["suppressed_to"].as_array().is_some_and(|a| !a.is_empty()) {
         return false;
     }
     if env.to.iter().any(|t| t == agent) {
         return true;
     }
-    // Eventi di sistema e dei task pubblici (avvio del broker, task altrui) sono rumore per un
-    // modello: a un agente arrivano solo quelli indirizzati a lui.
+    // Public system and task events (broker start, other agents' tasks) are noise for a
+    // model: an agent only gets the ones addressed to it.
     if env.kind != "chat" {
         return false;
     }
@@ -233,7 +233,7 @@ pub fn in_agent_stream(env: &Envelope, agent: &str, subs: &[Subscription]) -> bo
     }
 }
 
-/// Durata come `90`, `90s`, `10m`, `1h` (secondi se senza unità).
+/// Duration such as `90`, `90s`, `10m`, `1h` (seconds if no unit).
 pub fn parse_duration_s(s: &str) -> Option<u64> {
     let s = s.trim();
     let (num, mult) = match s.char_indices().last()? {
@@ -245,7 +245,7 @@ pub fn parse_duration_s(s: &str) -> Option<u64> {
     num.parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(mult))
 }
 
-/// Fnv-1a a 64 bit: stabile tra versioni di Rust (a differenza di DefaultHasher).
+/// 64-bit Fnv-1a: stable across Rust versions (unlike DefaultHasher).
 pub fn fnv1a64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in data {
@@ -260,7 +260,7 @@ pub fn now_rfc3339() -> String {
     format_rfc3339(secs)
 }
 
-/// Secondi dall'epoch -> `YYYY-MM-DDTHH:MM:SSZ` (algoritmo civil_from_days di H. Hinnant).
+/// Seconds since the epoch -> `YYYY-MM-DDTHH:MM:SSZ` (H. Hinnant's civil_from_days algorithm).
 pub fn format_rfc3339(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -281,7 +281,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` -> (anno, mese, giorno, ora, minuti, secondi)
+/// `YYYY-MM-DDTHH:MM:SSZ` -> (year, month, day, hour, minutes, seconds)
 pub fn parse_rfc3339(ts: &str) -> Option<(u16, u16, u16, u16, u16, u16)> {
     let b = ts.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
@@ -319,16 +319,16 @@ mod tests {
 
     #[test]
     fn mentions_basic_and_punctuation() {
-        assert_eq!(parse_mentions("@claude-1, guarda. @copilot-1: ok @claude-1"), vec!["claude-1", "copilot-1"]);
-        assert_eq!(parse_mentions("ciao @Copilot-1."), vec!["copilot-1"]);
+        assert_eq!(parse_mentions("@claude-1, look. @copilot-1: ok @claude-1"), vec!["claude-1", "copilot-1"]);
+        assert_eq!(parse_mentions("hello @Copilot-1."), vec!["copilot-1"]);
     }
 
     #[test]
     fn mentions_ignore_code_and_email() {
-        assert!(parse_mentions("scrivi a mario@example.com").is_empty());
-        assert!(parse_mentions("usa `@types/node` e `@decorator`").is_empty());
-        assert_eq!(parse_mentions("`@x` poi @opencode-1"), vec!["opencode-1"]);
-        assert!(parse_mentions("@ da solo e @- e @_x").is_empty());
+        assert!(parse_mentions("write to mario@example.com").is_empty());
+        assert!(parse_mentions("use `@types/node` and `@decorator`").is_empty());
+        assert_eq!(parse_mentions("`@x` then @opencode-1"), vec!["opencode-1"]);
+        assert!(parse_mentions("@ alone and @- and @_x").is_empty());
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
             resolve_mentions(&t(&["claude"]), &a, &[], "user"),
             Err(MentionError::Ambiguous("claude".into(), t(&["claude-1", "claude-2"])))
         );
-        assert_eq!(resolve_mentions(&t(&["nessuno"]), &a, &[], "user"), Err(MentionError::Unknown("nessuno".into())));
+        assert_eq!(resolve_mentions(&t(&["nobody"]), &a, &[], "user"), Err(MentionError::Unknown("nobody".into())));
     }
 
     #[test]
@@ -364,9 +364,9 @@ mod tests {
             resolve_mentions(&t(&["tester", "claude-2"]), &a, &roles, "user").unwrap(),
             t(&["claude-1", "copilot-1", "claude-2"])
         );
-        // Un ruolo che nessuno ha non è un destinatario.
-        assert_eq!(resolve_mentions(&t(&["vuoto"]), &a, &roles, "user"), Err(MentionError::Unknown("vuoto".into())));
-        // Solo il mittente ha il ruolo: nessun destinatario, nessun errore.
+        // A role nobody has is not a recipient.
+        assert_eq!(resolve_mentions(&t(&["empty"]), &a, &roles, "user"), Err(MentionError::Unknown("empty".into())));
+        // Only the sender has the role: no recipients, no error.
         assert!(resolve_mentions(&t(&["review"]), &a, &roles, "claude-2").unwrap().is_empty());
     }
 
@@ -413,27 +413,27 @@ mod tests {
     #[test]
     fn stream_rules() {
         let subs = vec![Subscription { room: GENERAL.into(), joined_seq: 10 }];
-        // prima dell'iscrizione: escluso
+        // before the subscription: excluded
         assert!(!in_agent_stream(&env(5, "chat", Some(GENERAL), "user", &[]), "claude-1", &subs));
-        // dopo: incluso anche se non indirizzato
+        // after: included even if not addressed
         assert!(in_agent_stream(&env(11, "chat", Some(GENERAL), "user", &[]), "claude-1", &subs));
-        // i propri messaggi mai
+        // own messages never
         assert!(!in_agent_stream(&env(12, "chat", Some(GENERAL), "claude-1", &[]), "claude-1", &subs));
-        // menzione da una stanza non iscritta: inclusa
+        // mention from a room not subscribed to: included
         assert!(in_agent_stream(&env(13, "chat", Some("task-7"), "copilot-1", &["claude-1"]), "claude-1", &subs));
-        // stanza non iscritta senza menzione: esclusa
+        // room not subscribed to, no mention: excluded
         assert!(!in_agent_stream(&env(14, "chat", Some("task-7"), "user", &[]), "claude-1", &subs));
-        // fermato dal limite di hop: escluso anche se pubblico nella stanza
+        // stopped by the hop limit: excluded even if public in the room
         let mut sup = env(16, "chat", Some(GENERAL), "copilot-1", &[]);
         sup.body = serde_json::json!({"text": "x", "suppressed_to": ["claude-1"]});
         assert!(!in_agent_stream(&sup, "claude-1", &subs));
-        // sistema pubblico escluso, sistema indirizzato incluso
+        // public system excluded, addressed system included
         assert!(!in_agent_stream(&env(17, "system", Some(GENERAL), "system", &[]), "claude-1", &subs));
         assert!(in_agent_stream(&env(18, "system", Some(GENERAL), "system", &["claude-1"]), "claude-1", &subs));
-        // eventi dei task: solo se indirizzati
+        // task events: only if addressed
         assert!(!in_agent_stream(&env(19, "task", Some("task-1"), "user", &[]), "claude-1", &subs));
         assert!(in_agent_stream(&env(20, "task", Some("task-1"), "user", &["claude-1"]), "claude-1", &subs));
-        // receipt e altri kind: esclusi
+        // receipts and other kinds: excluded
         assert!(!in_agent_stream(&env(15, "receipt", None, "copilot-1", &["claude-1"]), "claude-1", &subs));
     }
 

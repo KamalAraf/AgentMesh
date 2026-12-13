@@ -1,5 +1,5 @@
-//! `task <azione>`: crea, elenca e porta avanti i task. Con `--agent <id>` si agisce come
-//! quell'agente. La stessa sintassi vale in chat con `/task ...` (sempre come utente).
+//! `task <action>`: create, list and advance tasks. With `--agent <id>` you act as
+//! that agent. The same syntax applies in chat with `/task ...` (always as the user).
 
 use super::{Args, Fail, as_who};
 use crate::chat;
@@ -18,7 +18,7 @@ pub(super) fn run(repo: &Repo, a: &Args) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `/task ...` dalla chat, sulla connessione dell'utente.
+/// `/task ...` from the chat, on the user's connection.
 pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
     let (action, req) = request(a)?;
     print_result(&action, &c.call(req)?);
@@ -28,19 +28,19 @@ pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
 fn request(a: &Args) -> Result<(String, Value), Fail> {
     let Some(action) = a.pos.first().cloned() else {
         return Err(Fail::Usage(
-            "task: manca l'azione (new, list, show, claim, done, block, retry, release, spawn, cancel)".into(),
+            "task: missing action (new, list, show, claim, done, block, retry, release, spawn, cancel)".into(),
         ));
     };
     let rest = &a.pos[1..];
-    let id = || rest.first().cloned().ok_or_else(|| Fail::Usage(format!("task {action}: manca l'id del task")));
+    let id = || rest.first().cloned().ok_or_else(|| Fail::Usage(format!("task {action}: missing task id")));
     let mut req = json!({"op": "task", "action": action});
     match action.as_str() {
         "new" => {
             if rest.is_empty() {
-                return Err(Fail::Usage("task new: manca il titolo".into()));
+                return Err(Fail::Usage("task new: missing title".into()));
             }
             req["title"] = json!(rest.join(" "));
-            req["paths"] = json!(a.get("paths").ok_or_else(|| Fail::Usage("task new: manca --paths a,b".into()))?);
+            req["paths"] = json!(a.get("paths").ok_or_else(|| Fail::Usage("task new: missing --paths a,b".into()))?);
             for (flag, key) in
                 [("depends", "depends_on"), ("done-when", "done_when"), ("reviewer", "reviewer"), ("role", "role")]
             {
@@ -69,7 +69,7 @@ fn request(a: &Args) -> Result<(String, Value), Fail> {
             }
             req["confirm"] = json!(a.has("yes"));
         }
-        other => return Err(Fail::Usage(format!("task: azione sconosciuta '{other}'"))),
+        other => return Err(Fail::Usage(format!("task: unknown action '{other}'"))),
     }
     Ok((action, req))
 }
@@ -79,7 +79,7 @@ fn print_result(action: &str, v: &Value) {
         "list" => {
             let tasks = v["tasks"].as_array().cloned().unwrap_or_default();
             if tasks.is_empty() {
-                println!("nessun task");
+                println!("no tasks");
             }
             for t in &tasks {
                 println!("{}", chat::task_line(t));
@@ -89,12 +89,12 @@ fn print_result(action: &str, v: &Value) {
         _ => println!("{}", chat::task_line(&v["task"])),
     }
     if let Some(a) = v["agent"].as_str() {
-        println!("  affidato a {a} (headless, in chat con questo id)");
+        println!("  handed to {a} (headless, in chat with this id)");
     }
     if let Some(w) = v["worktree"].as_str() {
         println!("  worktree:  {w}");
     }
     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        eprintln!("avviso: {w}");
+        eprintln!("warning: {w}");
     }
 }

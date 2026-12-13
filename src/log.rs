@@ -1,24 +1,24 @@
-//! events.jsonl: log append-only, unica fonte di verità. Indice sparso per leggere da un seq
-//! senza tenere lo storico in RAM.
+//! events.jsonl: append-only log, the single source of truth. Sparse index to read from a seq
+//! without keeping the history in RAM.
 
 use crate::model::{Envelope, MAX_FRAME};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// Un offset nell'indice ogni STRIDE eventi.
+/// One offset in the index every STRIDE events.
 const STRIDE: u64 = 256;
 
 pub struct EventLog {
     path: PathBuf,
     file: File,
     len: u64,
-    /// index[k] = offset in byte dell'evento con seq k*STRIDE+1
+    /// index[k] = byte offset of the event with seq k*STRIDE+1
     index: Vec<u64>,
     last_seq: u64,
 }
 
-/// Fotografia leggera del log, per leggere senza tenere il lock del broker.
+/// Lightweight snapshot of the log, to read without holding the broker lock.
 #[derive(Clone)]
 pub struct LogView {
     path: PathBuf,
@@ -27,10 +27,10 @@ pub struct LogView {
 }
 
 impl EventLog {
-    /// Apre (o crea) il log, ripara un'ultima riga troncata e chiama `visit` su ogni evento.
+    /// Opens (or creates) the log, repairs a truncated last line and calls `visit` on every event.
     pub fn open(path: &Path, mut visit: impl FnMut(&Envelope)) -> io::Result<EventLog> {
-        // read+write e non append: su Windows un handle in append non può troncare (set_len).
-        // Si scrive sempre a fine file con seek: c'è un solo scrittore, il broker singleton.
+        // read+write and not append: on Windows an append handle cannot truncate (set_len).
+        // Always write at the end of the file with seek: there is a single writer, the singleton broker.
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         let mut reader = BufReader::new(File::open(path)?);
         let mut index = Vec::new();
@@ -48,7 +48,7 @@ impl EventLog {
             let complete = line.last() == Some(&b'\n');
             let parsed: Option<Envelope> = if complete { serde_json::from_slice(&line).ok() } else { None };
             let Some(env) = parsed else {
-                // Solo l'ultima riga può essere rotta (crash a metà scrittura): la si scarta.
+                // Only the last line can be broken (crash mid-write): discard it.
                 let mut rest = [0u8; 1];
                 let at_end = !complete || io::Read::read(&mut reader, &mut rest)? == 0;
                 if at_end {
@@ -58,8 +58,8 @@ impl EventLog {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
-                        "{}: riga {line_no} corrotta in mezzo al log; nessun dato viene scartato, \
-                         correggi o sposta il file prima di riavviare",
+                        "{}: line {line_no} is corrupt in the middle of the log; no data is discarded, \
+                         fix or move the file before restarting",
                         path.display()
                     ),
                 ));
@@ -67,7 +67,7 @@ impl EventLog {
             if env.seq != last_seq + 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("{}: riga {line_no} ha seq {} invece di {}", path.display(), env.seq, last_seq + 1),
+                    format!("{}: line {line_no} has seq {} instead of {}", path.display(), env.seq, last_seq + 1),
                 ));
             }
             if (env.seq - 1) % STRIDE == 0 {
@@ -84,13 +84,13 @@ impl EventLog {
         self.last_seq
     }
 
-    /// Aggiunge un evento: una sola write della riga intera, poi flush.
+    /// Appends an event: a single write of the whole line, then flush.
     pub fn append(&mut self, env: &Envelope) -> io::Result<()> {
-        assert_eq!(env.seq, self.last_seq + 1, "seq non consecutivo");
+        assert_eq!(env.seq, self.last_seq + 1, "non-consecutive seq");
         let mut line = serde_json::to_vec(env).map_err(io::Error::other)?;
         line.push(b'\n');
         if line.len() > MAX_FRAME * 2 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "evento troppo grande"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "event too large"));
         }
         self.file.seek(SeekFrom::Start(self.len))?;
         self.file.write_all(&line)?;
@@ -103,7 +103,7 @@ impl EventLog {
         Ok(())
     }
 
-    /// fsync: per gli eventi che non si possono perdere nemmeno con un crash del sistema.
+    /// fsync: for events that must not be lost even in a system crash.
     pub fn sync(&self) -> io::Result<()> {
         self.file.sync_data()
     }
@@ -123,7 +123,7 @@ impl LogView {
         self.index.get(k as usize).copied().unwrap_or(0)
     }
 
-    /// Chiama `f` sugli eventi con seq in [from, last_seq] in ordine; si ferma se `f` restituisce false.
+    /// Calls `f` on events with seq in [from, last_seq] in order; stops if `f` returns false.
     pub fn forward(&self, from: u64, mut f: impl FnMut(Envelope) -> bool) -> io::Result<()> {
         if from > self.last_seq {
             return Ok(());
@@ -147,15 +147,15 @@ impl LogView {
         }
     }
 
-    /// Gli ultimi `limit` eventi con seq < before che soddisfano `keep`, in ordine crescente.
+    /// The last `limit` events with seq < before that satisfy `keep`, in ascending order.
     pub fn backward(&self, before: u64, limit: usize, keep: impl Fn(&Envelope) -> bool) -> io::Result<Vec<Envelope>> {
         let mut out: Vec<Envelope> = Vec::new();
         let end = before.min(self.last_seq + 1);
         if end <= 1 || limit == 0 {
             return Ok(out);
         }
-        // Si legge a ritroso un blocco di STRIDE eventi alla volta.
-        let mut chunk_end = end; // esclusivo
+        // Read backwards one block of STRIDE events at a time.
+        let mut chunk_end = end; // exclusive
         while chunk_end > 1 && out.len() < limit {
             let chunk_start = ((chunk_end - 2) / STRIDE) * STRIDE + 1;
             let mut chunk: Vec<Envelope> = Vec::new();
@@ -245,12 +245,12 @@ mod tests {
         let p = tmp("middle");
         fill(&p, 3);
         let mut f = OpenOptions::new().append(true).open(&p).unwrap();
-        f.write_all(b"non json\n").unwrap();
+        f.write_all(b"not json\n").unwrap();
         drop(f);
         assert_eq!(EventLog::open(&p, |_| {}).unwrap().last_seq(), 3);
 
         let mut f = OpenOptions::new().append(true).open(&p).unwrap();
-        f.write_all(b"non json\n").unwrap();
+        f.write_all(b"not json\n").unwrap();
         let good = serde_json::to_string(&ev(4, "general")).unwrap();
         f.write_all(format!("{good}\n").as_bytes()).unwrap();
         drop(f);
@@ -307,11 +307,11 @@ mod tests {
         let p = tmp("backward");
         fill(&p, 700);
         let view = EventLog::open(&p, |_| {}).unwrap().view();
-        // task-1 = multipli di 3; gli ultimi 4 prima di 600: 588, 591, 594, 597
+        // task-1 = multiples of 3; the last 4 before 600: 588, 591, 594, 597
         let got: Vec<u64> =
             view.backward(600, 4, |e| e.room.as_deref() == Some("task-1")).unwrap().iter().map(|e| e.seq).collect();
         assert_eq!(got, vec![588, 591, 594, 597]);
-        // più di un blocco: 300 messaggi di general prima di 700
+        // more than one block: 300 general messages before 700
         let many = view.backward(700, 300, |e| e.room.as_deref() == Some("general")).unwrap();
         assert_eq!(many.len(), 300);
         assert!(many.windows(2).all(|w| w[0].seq < w[1].seq));

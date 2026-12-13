@@ -1,6 +1,6 @@
-//! Worker headless: config degli agenti (`.agentmesh/agentmesh.toml`), risoluzione
-//! dell'eseguibile (anche dietro gli shim `.cmd` di npm), prompt e avvio dentro un Job Object.
-//! Il prompt passa sempre da stdin: mai in una riga di comando, mai attraverso una shell.
+//! Headless worker: agent config (`.agentmesh/agentmesh.toml`), executable resolution
+//! (also behind npm `.cmd` shims), prompt and launch inside a Job Object.
+//! The prompt always goes through stdin: never on a command line, never through a shell.
 
 use crate::repo::Repo;
 use crate::task::Task;
@@ -13,13 +13,13 @@ use std::process::{Child, Command, Stdio};
 
 const DEFAULT_TIMEOUT_S: u64 = 20 * 60;
 
-/// Flag che tolgono ogni controllo dei permessi: mai un default, segnalati in `agents`.
+/// Flags that remove every permission check: never a default, flagged in `agents`.
 const ALLOW_ALL_FLAGS: &[&str] =
     &["--allow-all-tools", "--allow-all", "--yolo", "--dangerously-skip-permissions", "--allow-all-paths"];
 
 const DEFAULT_DENY_PATHS: &[&str] = &[".env*", "*.pem", "*.key"];
 
-/// Worker predefiniti degli aiutanti: prompt da stdin, permessi limitati a MCP, file e git.
+/// Default helper workers: prompt from stdin, permissions limited to MCP, files and git.
 const PRESETS: &[(&str, &[&str])] = &[
     (
         "claude",
@@ -38,11 +38,11 @@ const PRESETS: &[(&str, &[&str])] = &[
             "shell(git:*)",
         ],
     ),
-    // --standalone: un server OpenCode tutto suo, che eredita AGENTMESH_AGENT.
+    // --standalone: its own OpenCode server, which inherits AGENTMESH_AGENT.
     ("opencode", &["opencode", "run", "--standalone"]),
 ];
 
-/// Frasi con cui le CLI segnalano limiti di uso o crediti finiti (confronto in minuscolo).
+/// Phrases with which CLIs report usage limits or exhausted credits (lowercase comparison).
 const LIMIT_MARKERS: &[&str] = &[
     "rate limit",
     "rate_limit",
@@ -65,18 +65,18 @@ const LIMIT_MARKERS: &[&str] = &[
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Config {
-    /// File segreti: mai nei commit dei task, mai letti dai worker.
+    /// Secret files: never in task commits, never read by workers.
     #[serde(default)]
     deny_paths: Option<Vec<String>>,
     #[serde(default)]
     agents: BTreeMap<String, AgentConfig>,
-    /// Worker degli aiutanti creati con `task spawn`, per CLI; senza voce valgono i default.
+    /// Workers of helpers created with `task spawn`, per CLI; without an entry the defaults apply.
     #[serde(default)]
     providers: BTreeMap<String, AgentConfig>,
-    /// CLI da provare, in ordine, quando un worker si ferma per limiti o crediti esauriti.
+    /// CLIs to try, in order, when a worker stops after running out of limits or credits.
     #[serde(default)]
     failover: Option<Vec<String>>,
-    /// Ogni quanti eventi chiedere a un agente di aggiornare il riassunto (0: mai).
+    /// How many events between asking an agent to update the summary (0: never).
     #[serde(default)]
     summary_every: Option<u32>,
 }
@@ -84,11 +84,11 @@ struct Config {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
-    /// argv del worker; segnaposto per singolo argomento: {worktree}, {task}, {agent}.
+    /// Worker argv; per-argument placeholders: {worktree}, {task}, {agent}.
     pub worker: Vec<String>,
     #[serde(default)]
     pub timeout: Option<String>,
-    /// Riavvia il worker anche quando una review chiede modifiche.
+    /// Restart the worker also when a review requests changes.
     #[serde(default)]
     pub auto_start: bool,
 }
@@ -110,13 +110,13 @@ pub fn config_path(repo: &Repo) -> PathBuf {
 fn load(repo: &Repo) -> Result<Config, String> {
     let path = config_path(repo);
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{} non valido: {e}", path.display())),
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{} is invalid: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
-/// Pattern `deny_paths`; con una config illeggibile valgono i default (mai meno protezione).
+/// `deny_paths` patterns; with an unreadable config the defaults apply (never less protection).
 pub fn deny_paths(repo: &Repo) -> Vec<String> {
     load(repo)
         .ok()
@@ -124,58 +124,58 @@ pub fn deny_paths(repo: &Repo) -> Vec<String> {
         .unwrap_or_else(|| DEFAULT_DENY_PATHS.iter().map(|s| s.to_string()).collect())
 }
 
-/// Config del worker di un agente; None se l'agente non ha un worker (agente MCP).
+/// Worker config of an agent; None if the agent has no worker (MCP agent).
 pub fn agent_config(repo: &Repo, agent: &str) -> Result<Option<AgentConfig>, String> {
     let path = config_path(repo);
     let cfg = load(repo)?;
     match cfg.agents.get(agent) {
-        Some(a) if a.worker.is_empty() => Err(format!("{}: worker di '{agent}' vuoto", path.display())),
+        Some(a) if a.worker.is_empty() => Err(format!("{}: worker of '{agent}' is empty", path.display())),
         other => Ok(other.cloned()),
     }
 }
 
-/// Worker di un aiutante della CLI `provider`: `[providers.<cli>]` oppure il default.
+/// Worker of a helper of CLI `provider`: `[providers.<cli>]` or the default.
 pub fn provider_config(repo: &Repo, provider: &str) -> Result<AgentConfig, String> {
     if let Some(c) = load(repo)?.providers.remove(provider) {
-        return if c.worker.is_empty() { Err(format!("worker di [providers.{provider}] vuoto")) } else { Ok(c) };
+        return if c.worker.is_empty() { Err(format!("worker of [providers.{provider}] is empty")) } else { Ok(c) };
     }
     let (_, argv) = PRESETS
         .iter()
         .find(|(p, _)| *p == provider)
-        .ok_or_else(|| format!("nessun worker per '{provider}': aggiungi [providers.{provider}] in agentmesh.toml"))?;
+        .ok_or_else(|| format!("no worker for '{provider}': add [providers.{provider}] to agentmesh.toml"))?;
     Ok(AgentConfig { worker: argv.iter().map(|a| a.to_string()).collect(), timeout: None, auto_start: false })
 }
 
-/// Ogni quanti eventi si chiede il riassunto a un agente; letto all'avvio del broker.
+/// How many events between asking an agent for the summary; read when the broker starts.
 pub fn summary_every(repo: &Repo) -> u32 {
     load(repo).ok().and_then(|c| c.summary_every).unwrap_or(40)
 }
 
-/// CLI per il failover, nell'ordine scelto (default: le tre con un preset).
+/// CLIs for failover, in the chosen order (default: the three with a preset).
 pub fn failover_order(repo: &Repo) -> Vec<String> {
     load(repo).ok().and_then(|c| c.failover).unwrap_or_else(|| PRESETS.iter().map(|(p, _)| p.to_string()).collect())
 }
 
-/// La CLI dell'aiutante si può avviare? (config valida e programma trovato)
+/// Can the helper's CLI be started? (valid config and program found)
 pub fn available(repo: &Repo, provider: &str) -> Result<AgentConfig, String> {
     let c = provider_config(repo, provider)?;
     resolve_program(&c.worker[0])?;
     Ok(c)
 }
 
-/// L'output di un worker fallito indica limiti di uso o crediti esauriti?
+/// Does the output of a failed worker indicate usage limits or exhausted credits?
 pub fn looks_like_limit(text: &str) -> bool {
     let t = text.to_lowercase();
     LIMIT_MARKERS.iter().any(|m| t.contains(m))
 }
 
-/// Sostituisce i segnaposto argomento per argomento (nessuna shell, nessuna concatenazione).
+/// Replaces placeholders argument by argument (no shell, no concatenation).
 pub fn expand(argv: &[String], worktree: &Path, task: &str, agent: &str) -> Vec<String> {
     let wt = worktree.display().to_string();
     argv.iter().map(|a| a.replace("{worktree}", &wt).replace("{task}", task).replace("{agent}", agent)).collect()
 }
 
-/// Dallo shim `.cmd` di npm al vero eseguibile: `node <script.js>` oppure `<programma>.exe`.
+/// From the npm `.cmd` shim to the real executable: `node <script.js>` or `<program>.exe`.
 fn parse_npm_shim(text: &str, dir: &Path) -> Option<(PathBuf, Vec<String>)> {
     let line = text.lines().rev().find(|l| l.contains("%*"))?;
     let target = line.split('"').skip(1).step_by(2).filter(|q| q.contains("%dp0%")).last()?;
@@ -196,7 +196,7 @@ fn find_in_path(file: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(file)).find(|p| p.is_file())
 }
 
-/// Programma e argomenti iniziali per `name`: un `.exe` diretto, oppure quello dietro lo shim.
+/// Program and initial arguments for `name`: a direct `.exe`, or the one behind the shim.
 pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
     let p = Path::new(name);
     let candidate = if p.components().count() > 1 || p.extension().is_some() {
@@ -204,23 +204,20 @@ pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
     } else {
         find_in_path(&format!("{name}.exe")).or_else(|| find_in_path(&format!("{name}.cmd")))
     };
-    let path = candidate.ok_or_else(|| format!("'{name}' non trovato nel PATH"))?;
+    let path = candidate.ok_or_else(|| format!("'{name}' not found in PATH"))?;
     let ext = path.extension().map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if ext == "cmd" || ext == "bat" {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         return parse_npm_shim(&text, dir).ok_or_else(|| {
-            format!(
-                "{} è uno script che AgentMesh non sa risolvere: in worker indica l'eseguibile reale",
-                path.display()
-            )
+            format!("{} is a script that AgentMesh cannot resolve: give the real executable in worker", path.display())
         });
     }
     Ok((path, vec![]))
 }
 
-/// Il prompt del worker: task, regole e messaggi non letti del thread.
-/// `role`: nome del ruolo dell'agente e path del suo file (regole e memoria), se ne ha uno.
+/// The worker prompt: task, rules and unread messages of the thread.
+/// `role`: name of the agent's role and path of its file (rules and memory), if it has one.
 pub fn prompt(
     t: &Task,
     agent: &str,
@@ -230,53 +227,53 @@ pub fn prompt(
     deny: &[String],
 ) -> String {
     let mut s = format!(
-        "Sei {agent}, un agente headless di AgentMesh. Lavora in autonomia sul task qui sotto, poi termina.\n\n\
+        "You are {agent}, a headless AgentMesh agent. Work autonomously on the task below, then finish.\n\n\
 Task: {id} - {title}\n",
         id = t.id,
         title = t.title
     );
     if !t.done_when.is_empty() {
-        s += &format!("Fatto quando: {}\n", t.done_when);
+        s += &format!("Done when: {}\n", t.done_when);
     }
     if let Some((name, file)) = role {
-        // Solo il path: il prompt resta piccolo e il file si legge se serve.
+        // Only the path: the prompt stays small and the file is read if needed.
         s += &format!(
-            "Ruolo: {name}. Regole e memoria del ruolo: {} (leggilo prima di iniziare, se esiste).\n",
+            "Role: {name}. Role rules and memory: {} (read it before starting, if it exists).\n",
             file.display()
         );
     }
     s += &format!(
-        "Cartella di lavoro (worktree git, già la tua directory corrente): {wt}\n\
+        "Working folder (git worktree, already your current directory): {wt}\n\
 Branch: {branch}\n\
-File che puoi modificare: {paths}\n\n\
-Regole:\n\
-- Modifica solo quei file e solo in questo worktree. Non cambiare branch, niente push, pull, pull request o API di GitHub.\n\
-- Non leggere, copiare né committare file segreti ({deny}).\n\
-- Committa il lavoro con git in questo worktree, con l'identità git già configurata (non cambiarla) e senza \
-trailer Co-authored-by; aggiungi al messaggio il trailer `AgentMesh-Agent: {agent}`.\n\
-- Il worktree può contenere lavoro di chi aveva il task prima di te: guarda `git log` e `git status` e \
-continua da lì, senza rifare ciò che è già committato.\n\
-- Quando hai finito termina con un breve riepilogo: AgentMesh lo pubblica nel thread del task e manda il \
-lavoro in review. Se non riesci a completarlo, spiega perché e termina.\n",
+Files you may modify: {paths}\n\n\
+Rules:\n\
+- Modify only those files and only in this worktree. Do not change branch; no push, pull, pull requests or GitHub API.\n\
+- Do not read, copy or commit secret files ({deny}).\n\
+- Commit the work with git in this worktree, with the git identity already configured (do not change it) and without \
+Co-authored-by trailers; add the trailer `AgentMesh-Agent: {agent}` to the message.\n\
+- The worktree may contain work from whoever had the task before you: check `git log` and `git status` and \
+continue from there, without redoing what is already committed.\n\
+- When you are done, finish with a short summary: AgentMesh publishes it in the task thread and sends the \
+work to review. If you cannot complete it, explain why and finish.\n",
         wt = worktree.display(),
         branch = t.branch.as_deref().unwrap_or("?"),
         paths = t.paths.join(", "),
         deny = deny.join(", ")
     );
     if !unread.is_empty() {
-        s += &format!("\nMessaggi per te dalla chat di AgentMesh:\n{unread}\n");
+        s += &format!("\nMessages for you from the AgentMesh chat:\n{unread}\n");
     }
     s
 }
 
-/// Avvia il worker sospeso, lo mette nel suo Job Object e solo dopo lo riprende: così ogni
-/// processo che genera resta nel job e si può terminare tutto l'albero.
-/// `AGENTMESH_AGENT` fa sì che il plugin AgentMesh della CLI entri in chat con l'id del worker.
+/// Starts the worker suspended, puts it in its Job Object and only then resumes it: this way every
+/// process it spawns stays in the job and the whole tree can be terminated.
+/// `AGENTMESH_AGENT` makes the CLI's AgentMesh plugin join the chat with the worker's id.
 pub fn spawn(argv: &[String], cwd: &Path, log: File, agent: &str) -> Result<(Child, Job), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let (program, prefix) = resolve_program(argv.first().ok_or("worker vuoto")?)?;
+    let (program, prefix) = resolve_program(argv.first().ok_or("empty worker")?)?;
     let job = Job::new().map_err(|e| format!("Job Object: {e}"))?;
     let mut child = Command::new(&program)
         .args(&prefix)
@@ -288,12 +285,12 @@ pub fn spawn(argv: &[String], cwd: &Path, log: File, agent: &str) -> Result<(Chi
         .stderr(log)
         .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("avvio di {} fallito: {e}", program.display()))?;
+        .map_err(|e| format!("starting {} failed: {e}", program.display()))?;
     let started = job.assign(&child).and_then(|()| win::resume_process(child.id()));
     if let Err(e) = started {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("avvio del worker fallito: {e}"));
+        return Err(format!("starting the worker failed: {e}"));
     }
     Ok((child, job))
 }
@@ -316,8 +313,8 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let wt = Path::new("wt");
         let file = Path::new("roles/tester.md");
         let with = prompt(&t, "claude-1", Some(("tester", file)), wt, "", &[]);
-        assert!(with.contains("Ruolo: tester. Regole e memoria del ruolo: roles"), "{with}");
-        assert!(!prompt(&t, "claude-1", None, wt, "", &[]).contains("Ruolo:"));
+        assert!(with.contains("Role: tester. Role rules and memory: roles"), "{with}");
+        assert!(!prompt(&t, "claude-1", None, wt, "", &[]).contains("Role:"));
     }
 
     #[test]
@@ -353,10 +350,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let y = &cfg.agents["yolo-1"];
         assert_eq!((y.timeout_s(), y.auto_start), (DEFAULT_TIMEOUT_S, true));
         assert_eq!(y.allow_all_flags(), ["--dangerously-skip-permissions"]);
-        assert!(
-            toml::from_str::<Config>("[agents.x]\nworker = [\"a\"]\nboh = 1\n").is_err(),
-            "chiavi sconosciute rifiutate"
-        );
+        assert!(toml::from_str::<Config>("[agents.x]\nworker = [\"a\"]\nboh = 1\n").is_err(), "unknown keys rejected");
         let cfg: Config = toml::from_str(
             "failover = [\"opencode\", \"claude\"]\n[providers.opencode]\nworker = [\"opencode\", \"run\"]\n",
         )
@@ -371,6 +365,6 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert!(looks_like_limit("You've hit your usage limit. Resets at 5pm"));
         assert!(looks_like_limit("Insufficient credits"));
         assert!(!looks_like_limit("error: file not found"));
-        assert!(!looks_like_limit("AI Credits 0.64 (1m 30s)"), "il riepilogo normale di Copilot");
+        assert!(!looks_like_limit("AI Credits 0.64 (1m 30s)"), "the normal Copilot summary");
     }
 }

@@ -1,4 +1,4 @@
-//! AgentMesh: broker locale on-demand che fa parlare e lavorare insieme gli agenti AI.
+//! AgentMesh: local on-demand broker that lets AI agents talk and work together.
 
 mod broker;
 mod chat;

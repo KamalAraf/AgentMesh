@@ -1,8 +1,8 @@
-//! Task: transizioni di stato e lease del worktree.
+//! Tasks: state transitions and the worktree lease.
 //!
-//! Schema di ogni azione: validazione sotto lock, git fuori dal lock (può durare), poi di nuovo
-//! sotto lock si verifica che il task non sia cambiato e si registra l'evento. La mappa dei task
-//! cambia solo tramite eventi `task`, quindi replay e uso normale non possono divergere.
+//! Pattern of every action: validation under lock, git outside the lock (it may take a while), then
+//! under lock again check that the task has not changed and record the event. The task map
+//! changes only through `task` events, so replay and normal use cannot diverge.
 
 use super::{ApiError, Res, Shared, State, Who, err, io_err, roles, workers};
 use crate::model::{SYSTEM, USER};
@@ -26,16 +26,16 @@ pub(super) fn handle(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         "release" => release(shared, who, req),
         "cancel" => cancel(shared, who, req),
         "spawn" => workers::spawn(shared, who, req),
-        other => Err(err("bad_request", format!("azione sconosciuta: '{other}'"))),
+        other => Err(err("bad_request", format!("unknown action: '{other}'"))),
     };
-    // Un task nuovo o liberato, o un agente di nuovo libero: i worker auto_start ci provano.
+    // A new or freed task, or an agent that is free again: the auto_start workers try it.
     if res.is_ok() && matches!(action, "new" | "release" | "done" | "cancel") {
         workers::auto_claim(shared);
     }
     res
 }
 
-/// Un worker non partito o finito male: il task passa a blocked, se è ancora suo e running.
+/// A worker that did not start or ended badly: the task becomes blocked, if it is still theirs and running.
 pub(super) fn block_by_system(shared: &Shared, id: &str, agent: &str, reason: &str) {
     let mut st = State::lock(shared);
     let Ok(mut t) = get(&st, &json!({"task": id})) else { return };
@@ -44,12 +44,12 @@ pub(super) fn block_by_system(shared: &Shared, id: &str, agent: &str, reason: &s
     }
     t.state = BLOCKED.into();
     t.reason = Some(reason.to_string());
-    let text = format!("{} bloccato: {reason}. Riprendi con `task retry {}`", t.id, t.id);
+    let text = format!("{} blocked: {reason}. Resume with `task retry {}`", t.id, t.id);
     let _ = record(&mut st, shared, SYSTEM, "block", &t, vec![agent.to_string()], text);
 }
 
-/// Il task passa a `to` dal punto in cui è: worktree e branch restano, l'eventuale worker del
-/// vecchio assegnatario viene fermato. `text` arriva a `to` prima del claim (e quindi nel suo prompt).
+/// The task passes to `to` from where it stands: worktree and branch stay, any worker of the
+/// old assignee is stopped. `text` reaches `to` before the claim (and so lands in its prompt).
 pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: String) -> Res {
     {
         let mut st = State::lock(shared);
@@ -69,7 +69,7 @@ pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: Str
     claim(shared, &Who::Agent(to.to_string()), &json!({"task": before.id}))
 }
 
-/// Registra una transizione: l'evento porta la fotografia completa del task.
+/// Records a transition: the event carries the full snapshot of the task.
 pub(super) fn record(
     st: &mut State,
     shared: &Shared,
@@ -92,14 +92,14 @@ pub(super) fn record(
 
 pub(super) fn get(st: &State, req: &Value) -> Result<Task, ApiError> {
     let raw = req["task"].as_str().unwrap_or("");
-    let n = task::parse_task_id(raw).ok_or_else(|| err("bad_request", format!("id del task non valido: '{raw}'")))?;
-    st.tasks.get(&n).cloned().ok_or_else(|| err("unknown_task", format!("{} inesistente", task::task_id(n))))
+    let n = task::parse_task_id(raw).ok_or_else(|| err("bad_request", format!("invalid task id: '{raw}'")))?;
+    st.tasks.get(&n).cloned().ok_or_else(|| err("unknown_task", format!("{} does not exist", task::task_id(n))))
 }
 
 fn agent_of(who: &Who, action: &str) -> Result<String, ApiError> {
     match who {
         Who::Agent(a) => Ok(a.clone()),
-        Who::User => Err(err("forbidden", format!("'{action}' lo fa l'agente: usa --agent <id>"))),
+        Who::User => Err(err("forbidden", format!("'{action}' is done by the agent: use --agent <id>"))),
     }
 }
 
@@ -107,14 +107,14 @@ fn require_state(t: &Task, allowed: &[&str], action: &str) -> Result<(), ApiErro
     if allowed.contains(&t.state.as_str()) {
         return Ok(());
     }
-    Err(err("bad_state", format!("{action} non ammesso: {} è {} (serve {})", t.id, t.state, allowed.join(" o "))))
+    Err(err("bad_state", format!("{action} not allowed: {} is {} (needs {})", t.id, t.state, allowed.join(" or "))))
 }
 
-/// Dopo il lavoro git fuori dal lock: il task deve essere ancora com'era.
+/// After the git work outside the lock: the task must still be as it was.
 fn unchanged(st: &State, before: &Task) -> Result<(), ApiError> {
     match st.tasks.get(&before.num()) {
         Some(now) if now.state == before.state && now.assignee == before.assignee => Ok(()),
-        _ => Err(err("conflict", format!("{} è cambiato nel frattempo: ripeti il comando", before.id))),
+        _ => Err(err("conflict", format!("{} changed in the meantime: run the command again", before.id))),
     }
 }
 
@@ -128,18 +128,18 @@ fn string_list(v: &Value, field: &str) -> Result<Vec<String>, ApiError> {
         Value::Array(a) => a
             .iter()
             .map(|x| {
-                x.as_str().map(String::from).ok_or_else(|| err("bad_request", format!("{field}: servono stringhe")))
+                x.as_str().map(String::from).ok_or_else(|| err("bad_request", format!("{field}: strings required")))
             })
             .collect(),
         Value::String(s) => Ok(s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()),
-        _ => Err(err("bad_request", format!("{field}: lista non valida"))),
+        _ => Err(err("bad_request", format!("{field}: invalid list"))),
     }
 }
 
 fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
     let title = req["title"].as_str().unwrap_or("").trim().to_string();
     if title.is_empty() || title.len() > MAX_TITLE {
-        return Err(err("bad_request", format!("titolo mancante o più lungo di {MAX_TITLE} caratteri")));
+        return Err(err("bad_request", format!("title missing or longer than {MAX_TITLE} characters")));
     }
     let mut paths = Vec::new();
     for p in string_list(&req["paths"], "paths")? {
@@ -149,14 +149,17 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
         }
     }
     if paths.is_empty() || paths.len() > MAX_PATHS {
-        return Err(err("bad_request", "indica i file o le cartelle del task con paths (`.` per tutto il repository)"));
+        return Err(err(
+            "bad_request",
+            "give the files or folders of the task with paths (`.` for the whole repository)",
+        ));
     }
     let mut st = State::lock(shared);
     let mut depends_on = Vec::new();
     for d in string_list(&req["depends_on"], "depends_on")? {
-        let n = task::parse_task_id(&d).ok_or_else(|| err("bad_request", format!("dipendenza non valida: '{d}'")))?;
+        let n = task::parse_task_id(&d).ok_or_else(|| err("bad_request", format!("invalid dependency: '{d}'")))?;
         if !st.tasks.contains_key(&n) {
-            return Err(err("unknown_task", format!("dipendenza {} inesistente", task::task_id(n))));
+            return Err(err("unknown_task", format!("dependency {} does not exist", task::task_id(n))));
         }
         depends_on.push(task::task_id(n));
     }
@@ -164,13 +167,16 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
     if let Some(r) = &reviewer
         && !st.agents.contains_key(r)
     {
-        return Err(err("unknown_agent", format!("reviewer '{r}' non registrato")));
+        return Err(err("unknown_agent", format!("reviewer '{r}' is not registered")));
     }
     let role = req["role"].as_str().filter(|r| !r.is_empty()).map(String::from);
     if let Some(r) = &role
         && !roles::exists(shared, r)
     {
-        return Err(err("unknown_role", format!("il ruolo '{r}' non esiste (crealo con `agentmesh role add {r}`)")));
+        return Err(err(
+            "unknown_role",
+            format!("the role '{r}' does not exist (create it with `agentmesh role add {r}`)"),
+        ));
     }
     let num = st.tasks.keys().next_back().copied().unwrap_or(0) + 1;
     let t = Task {
@@ -189,11 +195,11 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
         resolves: None,
         reason: None,
     };
-    let mut text = format!("{} creato: {} (file: {})", t.id, t.title, t.paths.join(", "));
-    // Chi ha il ruolo richiesto lo sa subito.
+    let mut text = format!("{} created: {} (files: {})", t.id, t.title, t.paths.join(", "));
+    // Whoever has the required role knows right away.
     let mut to = vec![];
     if let Some(r) = &t.role {
-        text += &format!(", per il ruolo [{r}]");
+        text += &format!(", for the role [{r}]");
         to = roles::holders(&st, r).into_iter().filter(|a| a != who.name()).collect();
     }
     record(&mut st, shared, who.name(), "new", &t, to, text)?;
@@ -212,11 +218,11 @@ fn show(shared: &Shared, req: &Value) -> Res {
     Ok(json!({"task": t, "worktree": worktree}))
 }
 
-/// Testo per l'assegnatario quando il task passa a running: tutto ciò che deve sapere.
+/// Text for the assignee when the task becomes running: everything they need to know.
 fn assignment_text(shared: &Shared, t: &Task, agent: &str) -> String {
     let path = task::worktree_path(&shared.repo, &t.id);
     let mut s = format!(
-        "{id} è tuo: {title}. Lavora solo nel worktree {path} (branch {branch}) e solo su: {paths}.",
+        "{id} is yours: {title}. Work only in the worktree {path} (branch {branch}) and only on: {paths}.",
         id = t.id,
         title = t.title,
         path = path.display(),
@@ -224,11 +230,11 @@ fn assignment_text(shared: &Shared, t: &Task, agent: &str) -> String {
         paths = t.paths.join(", ")
     );
     if !t.done_when.is_empty() {
-        s += &format!(" Fatto quando: {}.", t.done_when);
+        s += &format!(" Done when: {}.", t.done_when);
     }
     s += &format!(
-        " Committa nel worktree a nome dell'utente (nessun co-autore AI) con il trailer `AgentMesh-Agent: {agent}`. \
-Alla fine `task done {id}`; se ti fermi `task block {id} \"motivo\"`.",
+        " Commit in the worktree as the user (no AI co-author) with the trailer `AgentMesh-Agent: {agent}`. \
+When finished run `task done {id}`; if you stop run `task block {id} \"reason\"`.",
         id = t.id
     );
     s
@@ -236,12 +242,12 @@ Alla fine `task done {id}`; se ti fermi `task block {id} \"motivo\"`.",
 
 fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let agent = agent_of(who, "claim")?;
-    // Modifiche non committate nel repository principale: lette prima del lock.
+    // Uncommitted changes in the main repository: read before the lock.
     let dirty = task::dirty_files(&shared.repo.root).map_err(git_err)?;
     let (claimed, base) = {
         let mut st = State::lock(shared);
         if st.draining {
-            return Err(err("draining", "arresto in corso (stop --drain): niente nuovi claim"));
+            return Err(err("draining", "shutdown in progress (stop --drain): no new claims"));
         }
         let mut t = get(&st, req)?;
         require_state(&t, &[OPEN], "claim")?;
@@ -254,10 +260,10 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         if !open_deps.is_empty() {
             return Err(err(
                 "deps_open",
-                format!("{} dipende da task non ancora integrati: {}", t.id, open_deps.join(", ")),
+                format!("{} depends on tasks not merged yet: {}", t.id, open_deps.join(", ")),
             ));
         }
-        // Il vincolo cade se il ruolo è stato cancellato, per non bloccare il lavoro.
+        // The constraint lapses if the role was deleted, so work is not blocked.
         let mine = st.agents.get(&agent).and_then(|a| a.role.as_deref());
         if let Some(r) = &t.role
             && mine != Some(r.as_str())
@@ -266,9 +272,9 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             return Err(err(
                 "role_required",
                 format!(
-                    "{} richiede il ruolo [{r}] (tu: {}): prendilo con mesh_role set {r} (regole in .agentmesh/roles/{r}.md) oppure lascialo a chi lo ha",
+                    "{} requires the role [{r}] (you: {}): take it with mesh_role set {r} (rules in .agentmesh/roles/{r}.md) or leave it to whoever has it",
                     t.id,
-                    mine.unwrap_or("nessuno")
+                    mine.unwrap_or("none")
                 ),
             ));
         }
@@ -277,13 +283,13 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         {
             return Err(err(
                 "agent_busy",
-                format!("{agent} ha già {} ({}): un task attivo per agente", busy.id, busy.state),
+                format!("{agent} already has {} ({}): one active task per agent", busy.id, busy.state),
             ));
         }
         let overlapping: Vec<String> = st
             .tasks
             .values()
-            // Un resolve ha per costruzione gli stessi file del task che risolve.
+            // A resolve has by construction the same files as the task it resolves.
             .filter(|x| x.id != t.id && t.resolves.as_ref() != Some(&x.id))
             .filter(|x| !x.is_terminal() && x.state != OPEN && task::paths_overlap(&x.paths, &t.paths))
             .map(|x| format!("{} ({})", x.id, x.state))
@@ -291,7 +297,7 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         if !overlapping.is_empty() {
             return Err(err(
                 "paths_overlap",
-                format!("i file di {} si sovrappongono a: {}", t.id, overlapping.join(", ")),
+                format!("the files of {} overlap with: {}", t.id, overlapping.join(", ")),
             ));
         }
         let in_scope: Vec<&str> =
@@ -300,7 +306,7 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             return Err(err(
                 "dirty_paths",
                 format!(
-                    "modifiche non committate nel repository sui file del task: {}. Committale o mettile da parte, poi ripeti",
+                    "uncommitted changes in the repository on the task files: {}. Commit or stash them, then retry",
                     in_scope.join(", ")
                 ),
             ));
@@ -309,25 +315,24 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             .persisted
             .base
             .clone()
-            .ok_or_else(|| err("no_base", "branch base sconosciuto: riavvia con un branch attivo"))?;
+            .ok_or_else(|| err("no_base", "unknown base branch: restart with an active branch"))?;
         t.state = CLAIMED.into();
         t.assignee = Some(agent.clone());
         t.reason = None;
-        let text = format!("{} preso da {agent}", t.id);
+        let text = format!("{} claimed by {agent}", t.id);
         record(&mut st, shared, &agent, "claim", &t, vec![], text)?;
         (t, base)
     };
     let mut warnings = Vec::new();
     if !dirty.is_empty() {
-        warnings
-            .push(format!("modifiche non committate nel repository (non visibili agli agenti): {}", dirty.join(", ")));
+        warnings.push(format!("uncommitted changes in the repository (not visible to agents): {}", dirty.join(", ")));
     }
     start_running(shared, &agent, claimed, &base, warnings)
 }
 
-/// claimed/blocked -> running: prepara il worktree fuori dal lock e registra la transizione.
-/// Se git fallisce, un claim torna `open` (nessuna lease senza worktree); un retry resta com'è.
-/// Se l'agente ha un worker in agentmesh.toml, lo avvia dopo la transizione.
+/// claimed/blocked -> running: prepares the worktree outside the lock and records the transition.
+/// If git fails, a claim goes back to `open` (no lease without a worktree); a retry stays as it is.
+/// If the agent has a worker in agentmesh.toml, starts it after the transition.
 fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mut warnings: Vec<String>) -> Res {
     let prepared = task::ensure_worktree(&shared.repo, &before, base);
     let mut st = State::lock(shared);
@@ -346,7 +351,7 @@ fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mu
                     "claim_failed",
                     &t,
                     vec![],
-                    format!("{}: claim annullato ({m})", t.id),
+                    format!("{}: claim cancelled ({m})", t.id),
                 )?;
             }
             return Err(git_err(m));
@@ -357,7 +362,7 @@ fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mu
     t.fork_point = Some(wt.fork_point);
     t.reason = None;
     let text = assignment_text(shared, &t, agent);
-    // Firmato dal broker (è lui che prepara il worktree): l'agente non riceve i propri eventi.
+    // Signed by the broker (it prepares the worktree): the agent does not receive its own events.
     record(&mut st, shared, SYSTEM, "running", &t, vec![agent.to_string()], text)?;
     drop(st);
     warnings.extend(workers::start(shared, &t, agent));
@@ -373,7 +378,7 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
         if t.assignee.as_deref() != Some(&agent) {
             return Err(err(
                 "forbidden",
-                format!("{} è di {}, non di {agent}", t.id, t.assignee.as_deref().unwrap_or("nessuno")),
+                format!("{} belongs to {}, not to {agent}", t.id, t.assignee.as_deref().unwrap_or("nobody")),
             ));
         }
         t
@@ -385,14 +390,11 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
     let mut t = before;
     t.state = WAITING_REVIEW.into();
     let (to, who_reviews) = match &t.reviewer {
-        Some(r) => (vec![r.clone()], format!("review richiesta a {r}")),
-        None => (vec![], "serve un reviewer diverso da chi l'ha implementato".to_string()),
+        Some(r) => (vec![r.clone()], format!("review requested from {r}")),
+        None => (vec![], "a reviewer different from the implementer is needed".to_string()),
     };
-    let text = format!(
-        "{} pronto per la review ({}): {who_reviews}",
-        t.id,
-        warnings.first().map(String::as_str).unwrap_or("")
-    );
+    let text =
+        format!("{} ready for review ({}): {who_reviews}", t.id, warnings.first().map(String::as_str).unwrap_or(""));
     record(&mut st, shared, &agent, "done", &t, to, text)?;
     Ok(json!({"task": t, "warnings": warnings}))
 }
@@ -400,7 +402,7 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
 fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
     let reason = req["reason"].as_str().unwrap_or("").trim().to_string();
     if reason.is_empty() {
-        return Err(err("bad_request", "indica il motivo del blocco"));
+        return Err(err("bad_request", "give the reason for the block"));
     }
     let mut st = State::lock(shared);
     let mut t = get(&st, req)?;
@@ -409,15 +411,15 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
     if let Who::Agent(a) = who
         && *a != assignee
     {
-        return Err(err("forbidden", format!("{} è di {assignee}, non di {a}", t.id)));
+        return Err(err("forbidden", format!("{} belongs to {assignee}, not to {a}", t.id)));
     }
-    // Un worker ancora vivo smette di scrivere nel worktree.
+    // A worker still alive stops writing in the worktree.
     workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
     t.state = BLOCKED.into();
     t.reason = Some(reason.clone());
-    // Se blocca l'utente, l'assegnatario deve saperlo.
+    // If the user blocks, the assignee must know.
     let to = if matches!(who, Who::User) { vec![assignee.clone()] } else { vec![] };
-    record(&mut st, shared, who.name(), "block", &t, to, format!("{} bloccato: {reason}", t.id))?;
+    record(&mut st, shared, who.name(), "block", &t, to, format!("{} blocked: {reason}", t.id))?;
     Ok(json!({"task": t}))
 }
 
@@ -425,10 +427,10 @@ fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let (before, base, assignee) = {
         let st = State::lock(shared);
         if st.draining {
-            return Err(err("draining", "arresto in corso (stop --drain): niente retry"));
+            return Err(err("draining", "shutdown in progress (stop --drain): no retries"));
         }
         let t = get(&st, req)?;
-        // Da claimed solo per riprendere un claim interrotto (per esempio da un crash).
+        // From claimed only to resume an interrupted claim (for example after a crash).
         require_state(&t, &[BLOCKED, CLAIMED], "retry")?;
         let assignee = t.assignee.clone().unwrap_or_default();
         if let Who::Agent(a) = who
@@ -436,10 +438,10 @@ fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         {
             return Err(err(
                 "forbidden",
-                format!("retry tiene lo stesso assegnatario ({assignee}): {a} deve aspettare un release"),
+                format!("retry keeps the same assignee ({assignee}): {a} must wait for a release"),
             ));
         }
-        // Il worker precedente non deve sopravvivere a fianco del nuovo.
+        // The previous worker must not survive next to the new one.
         workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
         let base = st.persisted.base.clone().unwrap_or_default();
         (t, base, assignee)
@@ -454,7 +456,7 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
         let st = State::lock(shared);
         get(&st, req)?
     };
-    // Modifiche ancora nel worktree: si mostrano a chi libera la lease.
+    // Changes still in the worktree: shown to whoever frees the lease.
     let dirty = if peek.branch.is_some() {
         let path = task::worktree_path(&shared.repo, &peek.id);
         if path.exists() { task::dirty_files(&path).unwrap_or_default() } else { vec![] }
@@ -468,27 +470,27 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
     let to = match (who, force) {
         (Who::Agent(a), false) => {
             if *a != assignee {
-                return Err(err("forbidden", format!("{} è di {assignee}, non di {a}", t.id)));
+                return Err(err("forbidden", format!("{} belongs to {assignee}, not to {a}", t.id)));
             }
             if t.state == RUNNING {
                 return Err(err(
                     "bad_state",
-                    format!("{} è running: prima `task block {} \"motivo\"`, poi release", t.id, t.id),
+                    format!("{} is running: first `task block {} \"reason\"`, then release", t.id, t.id),
                 ));
             }
             require_state(&t, &[BLOCKED], "release")?;
             vec![]
         }
-        (Who::Agent(_), true) => return Err(err("forbidden", "release --force è riservato all'utente")),
+        (Who::Agent(_), true) => return Err(err("forbidden", "release --force is reserved to the user")),
         (Who::User, false) => {
-            return Err(err("forbidden", "l'utente libera un task con release --force (l'agente con release)"));
+            return Err(err("forbidden", "the user frees a task with release --force (the agent with release)"));
         }
         (Who::User, true) => {
             require_state(&t, LEASED, "release --force")?;
             if st.sessions.contains_key(&assignee) && !confirmed {
-                let mut m = format!("{assignee} è ancora connesso: confermi che si è fermato? Ripeti con --yes");
+                let mut m = format!("{assignee} is still connected: do you confirm it has stopped? Repeat with --yes");
                 if !dirty.is_empty() {
-                    m += &format!(". Modifiche non committate nel worktree: {}", dirty.join(", "));
+                    m += &format!(". Uncommitted changes in the worktree: {}", dirty.join(", "));
                 }
                 return Err(err("needs_confirmation", m));
             }
@@ -499,29 +501,29 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
     t.state = OPEN.into();
     t.assignee = None;
     let text = if force {
-        format!("{} non è più di {assignee}: non scrivere più nel suo worktree (liberato dall'utente)", t.id)
+        format!("{} is no longer {assignee}'s: do not write in its worktree anymore (freed by the user)", t.id)
     } else {
-        format!("{} liberato da {assignee}: chiunque può prenderlo, riparte dal suo branch", t.id)
+        format!("{} freed by {assignee}: anyone can claim it, it restarts from its branch", t.id)
     };
     let action = if force { "release_force" } else { "release" };
     record(&mut st, shared, who.name(), action, &t, to, text)?;
     let warnings: Vec<String> = if dirty.is_empty() {
         vec![]
     } else {
-        vec![format!("modifiche non committate rimaste nel worktree: {}", dirty.join(", "))]
+        vec![format!("uncommitted changes left in the worktree: {}", dirty.join(", "))]
     };
     Ok(json!({"task": t, "warnings": warnings}))
 }
 
 fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
     if !matches!(who, Who::User) {
-        return Err(err("forbidden", "cancel è riservato all'utente"));
+        return Err(err("forbidden", "cancel is reserved to the user"));
     }
     let t = {
         let mut st = State::lock(shared);
         let mut t = get(&st, req)?;
         if t.is_terminal() {
-            return Err(err("bad_state", format!("{} è già {}", t.id, t.state)));
+            return Err(err("bad_state", format!("{} is already {}", t.id, t.state)));
         }
         workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
         let to: Vec<String> = t.assignee.iter().cloned().collect();
@@ -533,38 +535,38 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
             "cancel",
             &t,
             to,
-            format!("{} annullato dall'utente: fermati se ci stavi lavorando", t.id),
+            format!("{} cancelled by the user: stop if you were working on it", t.id),
         )?;
         t
     };
-    // La pulizia non tocca mai modifiche non committate; il branch resta.
+    // Cleanup never touches uncommitted changes; the branch stays.
     let warnings: Vec<String> = task::remove_worktree(&shared.repo, &t.id).err().into_iter().collect();
     Ok(json!({"task": t, "warnings": warnings}))
 }
 
-/// Task running, per stop e status.
+/// Running tasks, for stop and status.
 pub(super) fn running(st: &State) -> Vec<Task> {
     st.tasks.values().filter(|t| t.state == RUNNING).cloned().collect()
 }
 
-/// `stop --force`: i task running passano a blocked, worktree e lease intatti.
+/// `stop --force`: running tasks become blocked, worktree and lease untouched.
 pub(super) fn block_all_running(st: &mut State, shared: &Shared, reason: &str) -> Result<(), ApiError> {
     for mut t in running(st) {
         t.state = BLOCKED.into();
         t.reason = Some(reason.to_string());
         let to: Vec<String> = t.assignee.iter().cloned().collect();
-        let text = format!("{} bloccato: {reason}. Riprendi con `task retry {}` quando il broker riparte", t.id, t.id);
+        let text = format!("{} blocked: {reason}. Resume with `task retry {}` when the broker restarts", t.id, t.id);
         record(st, shared, USER, "block", &t, to, text)?;
     }
     Ok(())
 }
 
-/// Avviso di drain agli assegnatari dei task running.
+/// Drain notice to the assignees of running tasks.
 pub(super) fn announce_drain(st: &mut State, shared: &Shared) -> Result<(), ApiError> {
     for t in running(st) {
         let to: Vec<String> = t.assignee.iter().cloned().collect();
         let text = format!(
-            "stop richiesto: committa e chiudi {} con `task done {}` oppure `task block {} \"motivo\"`",
+            "stop requested: commit and close {} with `task done {}` or `task block {} \"reason\"`",
             t.id, t.id, t.id
         );
         record(st, shared, USER, "drain", &t, to, text)?;

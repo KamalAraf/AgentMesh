@@ -1,5 +1,5 @@
-//! Worker gestiti: avvio quando un task passa a running, supervisione (stdin, stdout, timeout)
-//! ed esito; terminazione dell'intero albero di processi tramite il Job Object.
+//! Managed workers: start when a task moves to running, supervision (stdin, stdout, timeout)
+//! and outcome; termination of the whole process tree through the Job Object.
 
 use super::{ApiError, Res, Shared, State, Who, admin, err, messages, roles, tasks};
 use crate::model::MAX_TEXT;
@@ -13,9 +13,9 @@ use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Coda dell'output del worker che si conserva (il resto è nel log del provider, se c'è).
+/// Tail of the worker output that is kept (the rest is in the provider log, if any).
 const OUTPUT_TAIL: usize = 64 * 1024;
-/// Log dei worker conservati in .agentmesh/logs.
+/// Worker logs kept in .agentmesh/logs.
 const MAX_LOGS: usize = 100;
 
 pub(super) struct Worker {
@@ -24,8 +24,8 @@ pub(super) struct Worker {
     pub(super) agent: String,
 }
 
-/// Config del worker dell'agente: la sua voce in agentmesh.toml oppure, per un aiutante creato
-/// con `task spawn`, quella della sua CLI. None per un agente MCP.
+/// Worker config of the agent: its entry in agentmesh.toml or, for a helper created
+/// with `task spawn`, the one of its CLI. None for an MCP agent.
 fn config_for(shared: &Shared, agent: &str) -> Result<Option<AgentConfig>, String> {
     if let Some(c) = worker::agent_config(&shared.repo, agent)? {
         return Ok(Some(c));
@@ -40,8 +40,8 @@ fn config_for(shared: &Shared, agent: &str) -> Result<Option<AgentConfig>, Strin
     worker::provider_config(&shared.repo, &provider).map(Some)
 }
 
-/// Avvia il worker dell'agente, se ne ha uno. Restituisce una nota per chi ha fatto la
-/// richiesta; un avvio fallito blocca il task con il motivo.
+/// Start the agent's worker, if it has one. Returns a note for the requester;
+/// a failed start blocks the task with the reason.
 pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<String> {
     let launched = match config_for(shared, agent) {
         Ok(None) => return None,
@@ -49,9 +49,9 @@ pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<Strin
         Err(m) => Err(m),
     };
     match launched {
-        Ok((pid, timeout)) => Some(format!("worker di {agent} avviato (pid {pid}, timeout {timeout}s)")),
+        Ok((pid, timeout)) => Some(format!("worker of {agent} started (pid {pid}, timeout {timeout}s)")),
         Err(m) => {
-            let reason = format!("worker non avviato: {m}");
+            let reason = format!("worker not started: {m}");
             tasks::block_by_system(shared, &t.id, agent, &reason);
             Some(reason)
         }
@@ -60,7 +60,7 @@ pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<Strin
 
 fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Result<u32, String> {
     let wt = task::worktree_path(&shared.repo, &t.id);
-    // I messaggi non letti entrano nel prompt e risultano presented, come con mesh_inbox.
+    // Unread messages go into the prompt and count as presented, as with mesh_inbox.
     let unread = messages::inbox(shared, &Who::Agent(agent.into()), &json!({"limit": 50}), None)
         .ok()
         .filter(|v| v["messages"].as_array().is_some_and(|m| !m.is_empty()))
@@ -85,7 +85,7 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     Ok(pid)
 }
 
-/// Rotazione: restano solo i `keep` log più recenti (la cartella contiene solo log dei worker).
+/// Rotation: only the `keep` most recent logs are kept (the folder holds only worker logs).
 fn prune_logs(dir: &std::path::Path, keep: usize) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut logs: Vec<_> = rd
@@ -97,13 +97,13 @@ fn prune_logs(dir: &std::path::Path, keep: usize) {
         return;
     }
     logs.sort();
-    // Si fa posto anche per il log che sta per nascere.
+    // Make room for the log about to be created as well.
     for (_, p) in &logs[..=logs.len() - keep] {
         let _ = std::fs::remove_file(p);
     }
 }
 
-/// Legge tutto lo stdout (così il worker non si blocca mai su una pipe piena) e ne tiene la coda.
+/// Read all of stdout (so the worker never blocks on a full pipe) and keep its tail.
 fn read_tail(mut r: impl Read) -> String {
     let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
     while let Ok(n) = r.read(&mut chunk) {
@@ -130,7 +130,7 @@ fn supervise(
     log: PathBuf,
 ) {
     if let Some(mut stdin) = child.stdin.take() {
-        // In un thread: un prompt grande non deve bloccare la lettura dello stdout.
+        // In a thread: a large prompt must not block reading stdout.
         std::thread::spawn(move || {
             let _ = stdin.write_all(prompt.as_bytes());
         });
@@ -138,29 +138,29 @@ fn supervise(
     let pid = child.id();
     let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
     let finished = win::wait_process(&child, timeout);
-    // Finito o scaduto: nessun processo del worker resta vivo a scrivere nel worktree.
+    // Finished or timed out: no worker process stays alive writing to the worktree.
     job.terminate();
     let code = child.wait().ok().and_then(|s| s.code());
     let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     {
         let mut st = State::lock(&shared);
-        // Un retry può aver già registrato un worker nuovo per lo stesso task.
+        // A retry may have already registered a new worker for the same task.
         if st.workers.get(&id).is_some_and(|w| w.pid == pid) {
             st.workers.remove(&id);
         }
     }
-    // Limiti o crediti esauriti: lo dicono l'output o lo stderr (nel log).
+    // Ran out of limits or credits: the output or stderr (in the log) says so.
     let limited = (!finished || code != Some(0)) && {
         let log_text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&tail_chars(&log_text, 8192))
     };
     let outcome = if limited {
-        Err(format!("limite di uso o crediti esauriti; log: {}", log.display()))
+        Err(format!("usage limit or credits exhausted; log: {}", log.display()))
     } else if !finished {
-        Err(format!("worker interrotto dopo il timeout di {}s; log: {}", timeout.as_secs(), log.display()))
+        Err(format!("worker stopped after the {}s timeout; log: {}", timeout.as_secs(), log.display()))
     } else if code != Some(0) {
-        let code = code.map_or("sconosciuto".to_string(), |c| c.to_string());
-        Err(format!("worker uscito con codice {code}; log: {}", log.display()))
+        let code = code.map_or("unknown".to_string(), |c| c.to_string());
+        Err(format!("worker exited with code {code}; log: {}", log.display()))
     } else {
         Ok(())
     };
@@ -170,8 +170,8 @@ fn supervise(
     }
 }
 
-/// Pubblica l'output nel thread del task e porta il task in review (con gli stessi controlli di
-/// `task done`) oppure a blocked con il motivo.
+/// Publish the output in the task thread and move the task to review (with the same checks as
+/// `task done`) or to blocked with the reason.
 fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Result<(), String>) {
     let still_running = {
         let mut st = State::lock(shared);
@@ -185,7 +185,7 @@ fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Re
         let n = task::parse_task_id(id).unwrap_or(0);
         st.tasks.get(&n).is_some_and(|t| t.state == RUNNING && t.assignee.as_deref() == Some(agent))
     };
-    // Se nel frattempo il task è stato bloccato, liberato o annullato, l'esito non lo tocca.
+    // If the task was blocked, released or cancelled in the meantime, the outcome leaves it alone.
     if !still_running {
         return;
     }
@@ -199,7 +199,7 @@ fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Re
     }
 }
 
-/// Gli ultimi `max` byte del testo, tagliati su un confine di carattere.
+/// The last `max` bytes of the text, cut on a character boundary.
 fn tail_chars(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
@@ -211,9 +211,9 @@ fn tail_chars(s: &str, max: usize) -> String {
     format!("[...] {}", &s[start..])
 }
 
-/// `task spawn`: affida il task a un nuovo agente headless (aiutante o sostituto) della CLI
-/// scelta, con un id nuovo; entra in chat con quell'id e riparte dal worktree del task.
-/// Un agente può farlo per un task open o per il proprio; l'utente per qualsiasi task attivo.
+/// `task spawn`: hand the task to a new headless agent (helper or replacement) of the chosen
+/// CLI, with a new id; it joins the chat with that id and restarts from the task worktree.
+/// An agent can do it for an open task or its own; the user for any active task.
 pub(super) fn spawn(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let t = {
         let st = State::lock(shared);
@@ -224,12 +224,15 @@ pub(super) fn spawn(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         let holder = t.assignee.clone().unwrap_or_default();
         match who {
             Who::Agent(a) if *a != holder => {
-                return Err(err("forbidden", format!("{} è di {holder}: puoi affidare solo task open o tuoi", t.id)));
+                return Err(err(
+                    "forbidden",
+                    format!("{} belongs to {holder}: you can only hand over open tasks or your own", t.id),
+                ));
             }
             Who::User if req["confirm"] != Value::Bool(true) && State::lock(shared).sessions.contains_key(&holder) => {
                 return Err(err(
                     "needs_confirmation",
-                    format!("{holder} è ancora connesso: confermi che si è fermato? Ripeti con --yes"),
+                    format!("{holder} is still connected: confirm it has stopped? Repeat with --yes"),
                 ));
             }
             _ => {}
@@ -237,7 +240,7 @@ pub(super) fn spawn(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     }
     let provider = match req["provider"].as_str().filter(|p| !p.is_empty()) {
         Some(p) => p.to_string(),
-        // Un agente chiama di default un'altra istanza della propria CLI.
+        // By default an agent calls another instance of its own CLI.
         None => match who {
             Who::Agent(a) => admin::provider_of(&State::lock(shared), a).unwrap_or_default(),
             Who::User => worker::failover_order(&shared.repo).into_iter().next().unwrap_or_default(),
@@ -246,52 +249,55 @@ pub(super) fn spawn(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let note = req["note"].as_str().unwrap_or("").trim().to_string();
     let from = match who {
         Who::Agent(a) => a.clone(),
-        Who::User => "l'utente".into(),
+        Who::User => "the user".into(),
     };
-    hand_to_helper(shared, &t, &provider, &format!("chiesto da {from}"), &note)
+    hand_to_helper(shared, &t, &provider, &format!("requested by {from}"), &note)
 }
 
 fn tasks_require_leased(t: &Task) -> Result<(), ApiError> {
     if LEASED.contains(&t.state.as_str()) {
         Ok(())
     } else {
-        Err(err("bad_state", format!("{} è {}: si affidano solo task open, claimed, running o blocked", t.id, t.state)))
+        Err(err(
+            "bad_state",
+            format!("{} is {}: only open, claimed, running or blocked tasks can be handed over", t.id, t.state),
+        ))
     }
 }
 
-/// Crea l'aiutante della CLI `provider` e gli passa il task.
+/// Create a helper of the `provider` CLI and hand it the task.
 fn hand_to_helper(shared: &Arc<Shared>, t: &Task, provider: &str, why: &str, note: &str) -> Res {
     worker::available(&shared.repo, provider).map_err(|m| err("no_worker", m))?;
     let helper = {
         let mut st = State::lock(shared);
         if st.draining {
-            return Err(err("draining", "arresto in corso (stop --drain): niente nuovi agenti"));
+            return Err(err("draining", "shutdown in progress (stop --drain): no new agents"));
         }
         let (id, _, _) = admin::auto_id(&mut st, shared, provider)?;
         st.spawned.insert(id.clone());
-        // L'aiutante nasce con il ruolo del task: il claim lo richiede e il prompt ne cita le regole.
+        // The helper is created with the task's role: the claim requires it and the prompt cites its rules.
         if let Some(r) = t.role.as_deref().filter(|r| roles::exists(shared, r)) {
             roles::record(&mut st, shared, crate::model::SYSTEM, &id, Some(r))?;
         }
         id
     };
     let mut text = match &t.assignee {
-        Some(prev) => format!("{} passa da {prev} a {helper} ({why}).", t.id),
-        None => format!("{} affidato al nuovo agente {helper} ({why}).", t.id),
+        Some(prev) => format!("{} moves from {prev} to {helper} ({why}).", t.id),
+        None => format!("{} handed to the new agent {helper} ({why}).", t.id),
     };
     if !note.is_empty() {
-        text += &format!(" Nota: {note}");
+        text += &format!(" Note: {note}");
     }
     if t.assignee.is_some() {
-        text += " Il lavoro già fatto è nel worktree e nel branch del task: riparti da lì.";
+        text += " The work already done is in the task worktree and branch: restart from there.";
     }
     let mut v = tasks::hand_over(shared, t, &helper, text)?;
     v["agent"] = json!(helper);
     Ok(v)
 }
 
-/// Dopo un worker fermato da limiti o crediti: il task passa alla prossima CLI di `failover`
-/// che non li ha già esauriti su questo task e che è installata.
+/// After a worker stopped by limits or credits: the task moves to the next `failover` CLI
+/// that has not already run out of them on this task and is installed.
 fn failover(shared: &Arc<Shared>, id: &str, agent: &str) {
     let (t, tried) = {
         let mut st = State::lock(shared);
@@ -303,7 +309,7 @@ fn failover(shared: &Arc<Shared>, id: &str, agent: &str) {
         }
         (t, tried.clone())
     };
-    // Solo se il task è ancora fermo per questo motivo e di questo agente.
+    // Only if the task is still stopped for this reason and belongs to this agent.
     if t.state != task::BLOCKED || t.assignee.as_deref() != Some(agent) {
         return;
     }
@@ -312,14 +318,14 @@ fn failover(shared: &Arc<Shared>, id: &str, agent: &str) {
         .filter(|p| !tried.contains(p))
         .find(|p| worker::available(&shared.repo, p).is_ok());
     let outcome = match &next {
-        Some(p) => hand_to_helper(shared, &t, p, &format!("{agent} ha esaurito limiti o crediti"), "")
+        Some(p) => hand_to_helper(shared, &t, p, &format!("{agent} ran out of limits or credits"), "")
             .map(|v| {
-                format!("{id}: {agent} ha esaurito limiti o crediti, continua {}", v["agent"].as_str().unwrap_or("?"))
+                format!("{id}: {agent} ran out of limits or credits, {} continues", v["agent"].as_str().unwrap_or("?"))
             })
-            .unwrap_or_else(|e| format!("{id}: passaggio a {p} non riuscito: {}", e.message)),
+            .unwrap_or_else(|e| format!("{id}: handover to {p} failed: {}", e.message)),
         None => format!(
-            "{id}: {agent} ha esaurito limiti o crediti e nessun'altra CLI di failover è disponibile; \
-il task resta bloccato (task spawn {id} --to <cli> quando torna disponibile)"
+            "{id}: {agent} ran out of limits or credits and no other failover CLI is available; \
+the task stays blocked (task spawn {id} --to <cli> when one is available again)"
         ),
     };
     let mut st = State::lock(shared);
@@ -330,8 +336,8 @@ il task resta bloccato (task spawn {id} --to <cli> quando torna disponibile)"
     });
 }
 
-/// Assegna i task open agli agenti `auto_start` liberi, in un thread per non rallentare chi
-/// ha causato il cambiamento. Il claim fa gli stessi controlli di un claim manuale.
+/// Assign open tasks to free `auto_start` agents, in a thread so as not to slow down whoever
+/// caused the change. The claim does the same checks as a manual claim.
 pub(super) fn auto_claim(shared: &Arc<Shared>) {
     let shared = Arc::clone(shared);
     std::thread::spawn(move || {
@@ -354,7 +360,7 @@ pub(super) fn auto_claim(shared: &Arc<Shared>) {
                         taken.push(id.clone());
                         break;
                     }
-                    // Agente occupato o broker in arresto: inutile provare altri task.
+                    // Agent busy or broker shutting down: no point trying other tasks.
                     Err(e) if matches!(e.code, "agent_busy" | "draining") => break,
                     Err(_) => {}
                 }
@@ -363,7 +369,7 @@ pub(super) fn auto_claim(shared: &Arc<Shared>) {
     });
 }
 
-/// Termina l'albero del worker del task (se c'è) e verifica che il job sia vuoto.
+/// Terminate the task's worker tree (if any) and check that the job is empty.
 pub(super) fn terminate(st: &State, id: &str) -> Result<(), String> {
     let Some(w) = st.workers.get(id) else { return Ok(()) };
     w.job.terminate();
@@ -373,11 +379,11 @@ pub(super) fn terminate(st: &State, id: &str) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(format!("il worker di {id} ha ancora {} processi vivi", w.job.active_processes()))
+    Err(format!("the worker of {id} still has {} live processes", w.job.active_processes()))
 }
 
-/// Per `agents`: modalità dell'agente e flag pericolosi del suo worker.
-/// Chiamata con lo stato bloccato: chi è un aiutante lo dice `helper`.
+/// For `agents`: the agent's mode and the dangerous flags of its worker.
+/// Called with the state locked: `helper` says whether it is a helper.
 pub(super) fn describe(shared: &Shared, agent: &str, helper: bool) -> Value {
     match worker::agent_config(&shared.repo, agent) {
         Ok(None) if helper => json!({"mode": "helper"}),
@@ -403,7 +409,7 @@ mod tests {
         let mut left: Vec<String> =
             std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, ["task-3.log", "task-4.log"], "2 vecchi + il nuovo in arrivo = 3");
+        assert_eq!(left, ["task-3.log", "task-4.log"], "2 old + the new one coming = 3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

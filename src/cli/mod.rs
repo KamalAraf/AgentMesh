@@ -1,4 +1,4 @@
-//! Interfaccia a riga di comando: argomenti, dispatch e codici di uscita.
+//! Command-line interface: arguments, dispatch and exit codes.
 
 mod broker;
 pub(crate) use broker::start_detached;
@@ -13,54 +13,54 @@ use crate::repo::Repo;
 use std::collections::HashMap;
 use std::process::ExitCode;
 
-const USAGE: &str = "AgentMesh: chat condivisa e coordinamento locale tra agenti AI
+const USAGE: &str = "AgentMesh: shared chat and local coordination between AI agents
 
-Uso: agentmesh <comando> [opzioni]
+Usage: agentmesh <command> [options]
 
-  start [--background] [--json]        avvia il broker (se non è già attivo) e apre la chat
+  start [--background] [--json]        start the broker (if not running) and open the chat
   stop [--drain [--timeout 10m]|--force] [--json]
-                                       arresta il broker
-  status [--json]                      stato del broker
-  chat                                 apre la chat sul broker già attivo
-  say <testo> [--room R] [--reply msg-N] [--agent ID] [--ref R] [--json]
-                                       pubblica un messaggio (@agent-id per menzionare)
+                                       stop the broker
+  status [--json]                      broker status
+  chat                                 open the chat on the running broker
+  say <text> [--room R] [--reply msg-N] [--agent ID] [--ref R] [--json]
+                                       post a message (@agent-id to mention)
   inbox [agent-id] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
-                                       senza agente: ultimi messaggi; con agente: il suo stream
-  agents [--json]                      agenti registrati
-  role list|add <n> [--desc T]|show [n]|set <agent> <n>|clear <agent>|note <n> <testo>|rm <n> [--json]
-                                        gestisce i ruoli degli agenti
-  summary [--json]                     riassunto del progetto: situazione scritta dagli agenti e stato
-                                       (con il broker spento legge .agentmesh/AgentMesh-summary.md)
+                                       without agent: latest messages; with agent: its stream
+  agents [--json]                      registered agents
+  role list|add <n> [--desc T]|show [n]|set <agent> <n>|clear <agent>|note <n> <text>|rm <n> [--json]
+                                        manage agent roles
+  summary [--json]                     project summary: situation written by agents, and status
+                                       (with the broker stopped, reads .agentmesh/AgentMesh-summary.md)
   add <agent-id> --provider <claude|copilot|opencode|...> [--json]
-                                       registra un agente e ne genera il token
+                                       register an agent and generate its token
   mcp [--agent <id> | --provider <cli>] [--repo <path>]
-                                       server MCP stdio (lo avvia il client AI, non l'utente);
-                                       senza --agent usa AGENTMESH_AGENT, altrimenti un id
-                                       automatico <cli>-N
-  setup <claude|copilot|opencode|all>  installa il plugin AgentMesh nella CLI dell'agente
-  instructions [--agent <id>]          regole per gli agenti e comandi di setup MCP
-  inbox [agent-id] --hook              per l'hook Stop (Claude Code, Copilot CLI): blocca la chiusura
-                                       del turno solo se ci sono menzioni nuove
+                                       MCP stdio server (started by the AI client, not the user);
+                                       without --agent it uses AGENTMESH_AGENT, otherwise an
+                                       automatic id <cli>-N
+  setup <claude|copilot|opencode|all>  install the AgentMesh plugin in the agent's CLI
+  instructions [--agent <id>]          rules for agents and MCP setup commands
+  inbox [agent-id] --hook              for the Stop hook (Claude Code, Copilot CLI): blocks ending
+                                       the turn only if there are new mentions
 
-  task new <titolo> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID] [--role R]
+  task new <title> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID] [--role R]
   task list | show <task>
-  task claim|done|retry <task> --agent ID     prende, consegna o riprende un task
-  task block <task> <motivo> [--agent ID]     ferma il lavoro (poi retry o release)
+  task claim|done|retry <task> --agent ID     claim, hand in or resume a task
+  task block <task> <reason> [--agent ID]     stop the work (then retry or release)
   task release <task> [--agent ID | --force [--yes]]
-                                       libera la lease (l'utente con --force)
+                                       free the lease (the user with --force)
   task spawn <task> [--to <cli>] [--note T] [--yes]
-                                       affida il task a un nuovo agente headless della CLI (claude,
-                                       copilot, opencode) che riparte dal suo worktree
-  task cancel <task>                   annulla il task (solo l'utente)
-  review <task> approve|changes <nota> [--agent ID]
-                                       verdetto di review (reviewer diverso dall'assegnatario)
-  merge preview                        simula l'integrazione cumulativa dei task approvati
-  merge apply [--yes]                  applica il preview sul branch base (mai push)
-  version                              versione
+                                       hand the task to a new headless agent of the CLI (claude,
+                                       copilot, opencode) that restarts from its worktree
+  task cancel <task>                   cancel the task (the user only)
+  review <task> approve|changes <note> [--agent ID]
+                                       review verdict (reviewer different from the assignee)
+  merge preview                        simulate the cumulative merge of the approved tasks
+  merge apply [--yes]                  apply the preview to the base branch (never push)
+  version                              version
 
-Il broker è uno per repository git; lo riavvia da solo solo il bridge MCP di un progetto già usato.";
+There is one broker per git repository; only the MCP bridge of an already used project restarts it by itself.";
 
-/// Opzioni che prendono un valore.
+/// Options that take a value.
 const VALUE_FLAGS: &[&str] = &[
     "room",
     "reply",
@@ -95,7 +95,7 @@ impl Args {
         while let Some(a) = it.next() {
             if let Some(name) = a.strip_prefix("--") {
                 if VALUE_FLAGS.contains(&name) {
-                    let v = it.next().ok_or_else(|| format!("--{name} richiede un valore"))?;
+                    let v = it.next().ok_or_else(|| format!("--{name} requires a value"))?;
                     flags.insert(name.to_string(), v.clone());
                 } else {
                     flags.insert(name.to_string(), String::new());
@@ -113,14 +113,14 @@ impl Args {
         self.flags.get(f).map(String::as_str)
     }
     fn num(&self, f: &str) -> Result<Option<u64>, String> {
-        self.get(f).map(|v| v.parse::<u64>().map_err(|_| format!("--{f}: numero non valido '{v}'"))).transpose()
+        self.get(f).map(|v| v.parse::<u64>().map_err(|_| format!("--{f}: invalid number '{v}'"))).transpose()
     }
 }
 
 enum Fail {
     Usage(String),
     Offline,
-    /// Errore del broker, con il suo codice stabile (per `--json`).
+    /// Broker error, with its stable code (for `--json`).
     Api {
         code: String,
         message: String,
@@ -153,7 +153,7 @@ impl Fail {
         }
     }
 
-    /// Codice stabile ed exit code.
+    /// Stable code and exit code.
     fn code(&self) -> (&str, u8) {
         match self {
             Fail::Usage(_) => ("usage", 2),
@@ -164,8 +164,8 @@ impl Fail {
     }
 }
 
-/// Divide una riga in parole come una shell minima: spazi come separatori, virgolette doppie
-/// per tenere insieme le parole (`"due parole"`).
+/// Split a line into words like a minimal shell: spaces as separators, double quotes
+/// to keep words together (`"two words"`).
 fn split_words(line: &str) -> Result<Vec<String>, String> {
     let (mut words, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
     for c in line.chars() {
@@ -187,7 +187,7 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
         }
     }
     if quoted {
-        return Err("virgolette non chiuse".into());
+        return Err("unclosed quotes".into());
     }
     if any {
         words.push(cur);
@@ -195,11 +195,11 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// Comandi `/task`, `/review` e `/merge` dalla chat: stessa sintassi della CLI, sempre come utente.
+/// `/task`, `/review` and `/merge` commands from the chat: same syntax as the CLI, always as the user.
 pub(crate) fn chat_command(name: &str, line: &str, c: &mut Client) -> Result<(), String> {
     let a = Args::parse(&split_words(line)?)?;
     if a.get("agent").is_some() {
-        return Err("in chat agisci come utente: --agent si usa solo da terminale".into());
+        return Err("in chat you act as the user: --agent is only used from the terminal".into());
     }
     match name {
         "task" => tasks::from_chat(&a, c),
@@ -208,7 +208,7 @@ pub(crate) fn chat_command(name: &str, line: &str, c: &mut Client) -> Result<(),
     .map_err(|f| f.message())
 }
 
-/// Punto d'ingresso della CLI: interpreta gli argomenti ed esegue il comando.
+/// CLI entry point: parse the arguments and run the command.
 pub fn run() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = raw.first().cloned() else {
@@ -219,13 +219,13 @@ pub fn run() -> ExitCode {
     let Err(f) = result else { return ExitCode::SUCCESS };
     let (code, exit) = f.code();
     if raw.iter().any(|a| a == "--json") {
-        // Con --json anche gli errori sono una riga JSON su stdout, per gli script.
+        // With --json errors are also a JSON line on stdout, for scripts.
         println!("{}", serde_json::json!({"ok": false, "error": code, "message": f.message()}));
     } else {
         match &f {
             Fail::Usage(m) => eprintln!("{m}\n\n{USAGE}"),
             Fail::Offline => eprintln!("{}", f.message()),
-            _ => eprintln!("errore: {}", f.message()),
+            _ => eprintln!("error: {}", f.message()),
         }
     }
     ExitCode::from(exit)
@@ -255,7 +255,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "status" => broker::status(&find_repo()?, a.has("json")),
         "chat" => crate::chat::run(&find_repo()?).map_err(Fail::Other),
         "say" => messages::say(&find_repo()?, a),
-        // L'hook gira in ogni sessione della CLI: fuori da un repository non fa nulla.
+        // The hook runs in every CLI session: outside a repository it does nothing.
         "inbox" if a.has("hook") => find_repo().map_or(Ok(()), |r| messages::inbox(&r, a)),
         "inbox" => messages::inbox(&find_repo()?, a),
         "agents" => messages::agents(&find_repo()?, a.has("json")),
@@ -270,12 +270,12 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
                 Some(p) => std::path::PathBuf::from(p),
                 None => std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?,
             };
-            // Senza id esplicito il bridge ne chiede uno al broker per il suo provider (`--provider`).
+            // Without an explicit id the bridge asks the broker for one for its provider (`--provider`).
             let agent = crate::identity::explicit(a.get("agent"));
             let provider = a.get("provider").map(String::from);
             if agent.is_none() && provider.is_none() {
                 return Err(Fail::Usage(
-                    "mcp: serve --agent <id>, la variabile AGENTMESH_AGENT o --provider <cli>".into(),
+                    "mcp: --agent <id>, the AGENTMESH_AGENT variable or --provider <cli> is required".into(),
                 ));
             }
             let repo = crate::repo::discover(&cwd);
@@ -286,7 +286,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
             setup::instructions(a.get("agent").unwrap_or("<agent-id>"));
             Ok(())
         }
-        other => Err(Fail::Usage(format!("comando sconosciuto: '{other}'"))),
+        other => Err(Fail::Usage(format!("unknown command: '{other}'"))),
     }
 }
 
@@ -294,7 +294,7 @@ fn user(repo: &Repo) -> Result<Client, Fail> {
     Ok(Client::connect(repo, &Ident::User)?)
 }
 
-/// Client con l'identità dell'agente indicato (token da .agentmesh/tokens.json) oppure dell'utente.
+/// Client with the identity of the given agent (token from .agentmesh/tokens.json) or of the user.
 fn as_who(repo: &Repo, agent: Option<&str>) -> Result<Client, Fail> {
     match agent {
         None => user(repo),
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn words_with_quotes() {
-        assert_eq!(split_words(r#"new "due parole" --paths src"#).unwrap(), ["new", "due parole", "--paths", "src"]);
+        assert_eq!(split_words(r#"new "two words" --paths src"#).unwrap(), ["new", "two words", "--paths", "src"]);
         assert_eq!(split_words("  a   b ").unwrap(), ["a", "b"]);
         assert_eq!(split_words(r#"x """#).unwrap(), ["x", ""]);
         assert!(split_words(r#"a "b"#).is_err());

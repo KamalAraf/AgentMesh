@@ -1,4 +1,4 @@
-//! Test di integrazione di broker, messaggi, bridge MCP e hook: binario vero, broker vero.
+//! Integration tests for broker, messages, MCP bridge and hooks: real binary, real broker.
 
 mod common;
 
@@ -9,12 +9,12 @@ use std::process::Command;
 #[test]
 fn offline_commands_fail_and_never_autostart() {
     let r = TestRepo::new("offline", true);
-    for args in [&["say", "ciao"][..], &["status"], &["inbox"]] {
+    for args in [&["say", "hello"][..], &["status"], &["inbox"]] {
         let out = r.run(args);
-        assert_eq!(out.status.code(), Some(3), "{args:?} deve uscire con server_offline");
+        assert_eq!(out.status.code(), Some(3), "{args:?} must exit with server_offline");
     }
-    assert!(!r.dir.join(".agentmesh/events.jsonl").exists(), "nessun broker deve essere partito");
-    // stop su un broker spento è innocuo
+    assert!(!r.dir.join(".agentmesh/events.jsonl").exists(), "no broker must have started");
+    // stop on a stopped broker is harmless
     assert!(r.run(&["stop"]).status.success());
 }
 
@@ -24,14 +24,14 @@ fn start_keeps_its_state_out_of_git_by_itself() {
     std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
     std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "").unwrap();
     assert!(r.run(&["start", "--background"]).status.success());
-    // le righe finiscono nel .gitignore del progetto, dopo quelle esistenti
+    // the lines go into the project's .gitignore, after the existing ones
     let gi = std::fs::read_to_string(r.dir.join(".gitignore")).unwrap();
     assert!(gi.starts_with("target/\n\n# AgentMesh") && gi.ends_with("!.agentmesh/agentmesh.toml\n"), "{gi}");
     let status = common::git(&r.dir, &["status", "--porcelain", "--untracked-files=all"]);
     assert_eq!(status, " M .gitignore\n?? .agentmesh/agentmesh.toml");
     assert!(r.run(&["stop"]).status.success());
     assert!(r.run(&["start", "--background"]).status.success());
-    assert_eq!(std::fs::read_to_string(r.dir.join(".gitignore")).unwrap(), gi, "nessun doppione");
+    assert_eq!(std::fs::read_to_string(r.dir.join(".gitignore")).unwrap(), gi, "no duplicates");
     assert!(r.run(&["stop"]).status.success());
 }
 
@@ -62,9 +62,9 @@ fn concurrent_starts_make_one_singleton() {
     let started = r
         .events()
         .iter()
-        .filter(|e| e["body"]["text"].as_str().is_some_and(|t| t.starts_with("broker avviato")))
+        .filter(|e| e["body"]["text"].as_str().is_some_and(|t| t.starts_with("broker started")))
         .count();
-    assert_eq!(started, 1, "deve esistere un solo broker");
+    assert_eq!(started, 1, "exactly one broker must exist");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn subfolder_and_agent_worktree_reach_the_same_broker() {
         let out = r.run_in(cwd, &["status", "--json"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(v["pid"].as_u64().unwrap(), pid, "da {} serve lo stesso broker", cwd.display());
+        assert_eq!(v["pid"].as_u64().unwrap(), pid, "{} must reach the same broker", cwd.display());
     }
 }
 
@@ -98,32 +98,32 @@ fn mentions_streams_receipts_and_dedup() {
     r.ok(&["add", "claude-1", "--provider", "claude"]);
     r.ok(&["add", "copilot-1", "--provider", "copilot"]);
 
-    let sent = r.json(&["say", "@claude guarda `@types/node`"]);
+    let sent = r.json(&["say", "@claude look at `@types/node`"]);
     assert_eq!(sent["to"], serde_json::json!(["claude-1"]));
-    assert!(!r.run(&["say", "@nessuno ciao"]).status.success());
+    assert!(!r.run(&["say", "@nobody hello"]).status.success());
 
     let inbox = r.json(&["inbox", "claude-1"]);
     let msgs = inbox["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 1, "solo il messaggio: niente eventi di sistema o di registrazione");
+    assert_eq!(msgs.len(), 1, "only the message: no system or registration events");
     assert_eq!(msgs[0]["to_me"], true);
-    assert!(seqs(&r.json(&["inbox", "claude-1"])).is_empty(), "una seconda lettura non ripresenta");
+    assert!(seqs(&r.json(&["inbox", "claude-1"])).is_empty(), "a second read does not present it again");
 
-    // ricevuta presented, mai "read"
+    // receipt is presented, never "read"
     let receipts: Vec<Value> = r.events().into_iter().filter(|e| e["kind"] == "receipt").collect();
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0]["body"]["state"], "presented");
 
-    // copilot-1 vede anche il messaggio pubblico non indirizzato a lui
+    // copilot-1 also sees the public message not addressed to it
     let c = r.json(&["inbox", "copilot-1"]);
     assert_eq!(c["messages"][0]["to_me"], false);
 
-    // dedup per (mittente, client_ref)
+    // dedup by (sender, client_ref)
     let a = r.json(&["say", "x", "--ref", "r1"]);
     let b = r.json(&["say", "x", "--ref", "r1"]);
     let c2 = r.json(&["say", "x", "--ref", "r1", "--agent", "claude-1"]);
     assert_eq!(a["id"], b["id"]);
     assert_eq!(b["duplicate"], true);
-    assert_ne!(a["id"], c2["id"], "lo stesso ref da un altro mittente è un altro messaggio");
+    assert_ne!(a["id"], c2["id"], "the same ref from another sender is another message");
 }
 
 #[test]
@@ -132,20 +132,20 @@ fn role_cli_manages_role_files_and_assignments() {
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
 
-    let added = r.run(&["role", "add", "reviewer", "--desc", "Controlla le modifiche"]);
+    let added = r.run(&["role", "add", "reviewer", "--desc", "Checks the changes"]);
     assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
     assert!(
         String::from_utf8_lossy(&added.stdout)
-            .contains("aggiunta a .gitignore la riga !.agentmesh/roles/ (ricordati di committarlo)")
+            .contains("added the line !.agentmesh/roles/ to .gitignore (remember to commit it)")
     );
     assert!(r.json(&["role", "list"])["roles"][0]["name"] == "reviewer");
-    assert!(r.ok(&["role", "show", "reviewer"]).contains("Controlla le modifiche"));
+    assert!(r.ok(&["role", "show", "reviewer"]).contains("Checks the changes"));
 
     r.ok(&["role", "set", "claude-1", "reviewer"]);
-    assert!(r.ok(&["inbox"]).contains("ha assunto il ruolo [reviewer]"));
+    assert!(r.ok(&["inbox"]).contains("took the role [reviewer]"));
     assert!(r.ok(&["agents"]).contains("[reviewer]"));
-    r.ok(&["role", "note", "reviewer", "Verifica", "i", "test"]);
-    assert!(r.ok(&["role", "show", "reviewer"]).contains("Verifica i test"));
+    r.ok(&["role", "note", "reviewer", "Check", "the", "tests"]);
+    assert!(r.ok(&["role", "show", "reviewer"]).contains("Check the tests"));
     r.ok(&["role", "clear", "claude-1"]);
     assert!(r.ok(&["agents"]).contains("claude-1"));
     r.ok(&["role", "rm", "reviewer"]);
@@ -198,7 +198,7 @@ fn hop_limit_stops_agent_ping_pong() {
     r.start();
     r.ok(&["add", "a-1", "--provider", "x"]);
     r.ok(&["add", "b-1", "--provider", "x"]);
-    let mut parent = r.json(&["say", "@a-1 via"])["id"].as_str().unwrap().to_string();
+    let mut parent = r.json(&["say", "@a-1 go"])["id"].as_str().unwrap().to_string();
     let mut last = Value::Null;
     for i in 0..8 {
         let (from, to) = if i % 2 == 0 { ("a-1", "b-1") } else { ("b-1", "a-1") };
@@ -207,11 +207,11 @@ fn hop_limit_stops_agent_ping_pong() {
         assert_eq!(last["suppressed"], i >= 6, "hop {}", last["hop"]);
     }
     assert_eq!(last["hop"], 8);
-    // i messaggi soppressi non arrivano agli agenti, nemmeno come messaggi pubblici
+    // suppressed messages do not reach the agents, not even as public messages
     let a = r.json(&["inbox", "a-1", "--limit", "100"]);
     let b = r.json(&["inbox", "b-1", "--limit", "100"]);
     for m in a["messages"].as_array().unwrap().iter().chain(b["messages"].as_array().unwrap()) {
-        assert!(m["body"]["suppressed_to"].is_null(), "consegnato un messaggio soppresso: {m}");
+        assert!(m["body"]["suppressed_to"].is_null(), "a suppressed message was delivered: {m}");
     }
 }
 
@@ -249,8 +249,8 @@ fn concurrent_writers_produce_one_order_for_every_reader() {
         .map(|m| m["seq"].as_u64().unwrap())
         .collect();
     assert_eq!(chats.len(), 30);
-    assert!(chats.windows(2).all(|w| w[0] < w[1]), "ordine strettamente crescente");
-    // a-1 vede i messaggi di utente e b-1 (non i propri) nello stesso ordine
+    assert!(chats.windows(2).all(|w| w[0] < w[1]), "strictly increasing order");
+    // a-1 sees the messages of the user and b-1 (not its own) in the same order
     let a = seqs(&r.json(&["inbox", "a-1", "--limit", "500"]));
     let expected: Vec<u64> = all["messages"]
         .as_array()
@@ -267,18 +267,18 @@ fn restart_keeps_history_and_cursors() {
     let r = TestRepo::new("restart", true);
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
-    r.ok(&["say", "@claude-1 primo"]);
+    r.ok(&["say", "@claude-1 first"]);
     assert_eq!(seqs(&r.json(&["inbox", "claude-1"])).len(), 1);
     r.ok(&["stop"]);
     r.start();
-    assert!(seqs(&r.json(&["inbox", "claude-1"])).is_empty(), "il cursore è sopravvissuto al riavvio");
+    assert!(seqs(&r.json(&["inbox", "claude-1"])).is_empty(), "the cursor survived the restart");
     let hist = r.json(&["inbox"]);
     assert!(
-        hist["messages"].as_array().unwrap().iter().any(|m| m["body"]["text"] == "@claude-1 primo"),
-        "la cronologia è sopravvissuta"
+        hist["messages"].as_array().unwrap().iter().any(|m| m["body"]["text"] == "@claude-1 first"),
+        "the history survived"
     );
-    // token sbagliato rifiutato
-    std::fs::write(r.dir.join(".agentmesh/tokens.json"), r#"{"claude-1":"sbagliato"}"#).unwrap();
+    // wrong token rejected
+    std::fs::write(r.dir.join(".agentmesh/tokens.json"), r#"{"claude-1":"wrong"}"#).unwrap();
     let out = r.run(&["inbox", "claude-1"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("bad_token"));
 }
@@ -296,11 +296,11 @@ fn long_poll_wakes_on_new_message() {
         (t.elapsed(), out)
     });
     std::thread::sleep(std::time::Duration::from_millis(800));
-    r.ok(&["say", "@claude-1 sveglia"]);
+    r.ok(&["say", "@claude-1 wake up"]);
     let (elapsed, out) = waiter.join().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["messages"].as_array().unwrap().len(), 1);
-    assert!(elapsed.as_secs() < 10, "svegliato in {elapsed:?}, non alla scadenza");
+    assert!(elapsed.as_secs() < 10, "woken in {elapsed:?}, not at the timeout");
 }
 
 #[test]
@@ -310,7 +310,7 @@ fn mcp_bridge_reads_and_replies() {
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
     r.ok(&["role", "add", "reviewer"]);
-    let ask = r.json(&["say", "@claude-1 quanto fa 2+2?"])["id"].as_str().unwrap().to_string();
+    let ask = r.json(&["say", "@claude-1 what is 2+2?"])["id"].as_str().unwrap().to_string();
     let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let resp = mcp_session(
         &r,
@@ -321,13 +321,13 @@ fn mcp_bridge_reads_and_replies() {
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
             call(3, "mesh_inbox", json!({})),
             call(4, "mesh_say", json!({"text": "4", "reply_to": ask})),
-            json!({"jsonrpc": "2.0", "id": 5, "method": "boh"}),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "bogus"}),
             call(6, "mesh_role", json!({"action": "set", "name": "reviewer"})),
             call(7, "mesh_role", json!({"action": "list"})),
             call(8, "mesh_agents", json!({})),
         ],
     );
-    assert_eq!(resp.len(), 8, "una risposta per richiesta, nessuna per la notifica: {resp:?}");
+    assert_eq!(resp.len(), 8, "one response per request, none for the notification: {resp:?}");
     assert_eq!(resp[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(resp[0]["result"]["instructions"].as_str().unwrap().contains("claude-1"));
     let tools: Vec<&str> =
@@ -337,13 +337,13 @@ fn mcp_bridge_reads_and_replies() {
         ["mesh_inbox", "mesh_say", "mesh_wait", "mesh_task", "mesh_review", "mesh_summary", "mesh_agents", "mesh_role"]
     );
     let inbox = resp[2]["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[A TE]"), "{inbox}");
+    assert!(inbox.contains(&format!("[{ask}]")) && inbox.contains("[FOR YOU]"), "{inbox}");
     assert_eq!(resp[3]["result"]["isError"], false);
     assert_eq!(resp[4]["error"]["code"], -32601);
     assert_eq!(resp[5]["result"]["isError"], false);
     assert!(resp[6]["result"]["content"][0]["text"].as_str().unwrap().contains("reviewer"));
     assert!(resp[7]["result"]["content"][0]["text"].as_str().unwrap().contains("claude-1 [reviewer]"));
-    // la risposta è nella chat, legata alla domanda
+    // the reply is in the chat, linked to the question
     let reply = r.events().into_iter().find(|e| e["from"] == "claude-1" && e["kind"] == "chat").unwrap();
     assert_eq!(reply["reply_to"], ask.as_str());
 }
@@ -357,13 +357,13 @@ fn mcp_bridge_explains_offline_broker() {
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mesh_inbox", "arguments": {}}}),
     ];
     let error_text = |resp: &[Value]| {
-        assert!(resp[0]["result"]["serverInfo"].is_object(), "initialize riesce sempre");
+        assert!(resp[0]["result"]["serverInfo"].is_object(), "initialize always succeeds");
         assert_eq!(resp[1]["result"]["isError"], true);
         resp[1]["result"]["content"][0]["text"].as_str().unwrap().to_string()
     };
-    // agente mai registrato: il modello viene indirizzato a `add`
+    // agent never registered: the model is pointed to `add`
     assert!(error_text(&mcp_session(&r, "claude-1", &session)).contains("agentmesh add claude-1"));
-    // agente registrato ma broker spento: il modello viene indirizzato a `start`
+    // agent registered but broker stopped: the model is pointed to `start`
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
     r.ok(&["stop"]);
@@ -384,17 +384,17 @@ fn stop_hook_blocks_only_on_new_mentions() {
             .unwrap();
         c.stdin.take().unwrap().write_all(b"{}").unwrap();
         let out = c.wait_with_output().unwrap();
-        assert!(out.status.success(), "l'hook non deve mai fallire");
+        assert!(out.status.success(), "the hook must never fail");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    assert_eq!(hook(&r), "", "broker spento: nessun blocco");
+    assert_eq!(hook(&r), "", "broker stopped: no block");
     r.start();
     r.ok(&["add", "claude-1", "--provider", "claude"]);
-    r.ok(&["say", "pubblico"]);
-    assert_eq!(hook(&r), "", "senza menzioni non blocca");
-    r.ok(&["say", "@claude-1 rispondi"]);
+    r.ok(&["say", "public"]);
+    assert_eq!(hook(&r), "", "without mentions it does not block");
+    r.ok(&["say", "@claude-1 answer"]);
     let v: Value = serde_json::from_str(&hook(&r)).unwrap();
     assert_eq!(v["decision"], "block");
-    assert!(v["reason"].as_str().unwrap().contains("@claude-1 rispondi"));
-    assert_eq!(hook(&r), "", "una menzione già presentata non blocca di nuovo");
+    assert!(v["reason"].as_str().unwrap().contains("@claude-1 answer"));
+    assert_eq!(hook(&r), "", "an already presented mention does not block again");
 }
