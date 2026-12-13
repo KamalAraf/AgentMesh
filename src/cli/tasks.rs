@@ -1,7 +1,7 @@
 //! `task <action>`: create, list and advance tasks. With `--agent <id>` you act as
 //! that agent. The same syntax applies in chat with `/task ...` (always as the user).
 
-use super::{Args, Fail, as_who};
+use super::{Args, Fail, as_who, user_only};
 use crate::chat;
 use crate::client::Client;
 use crate::repo::Repo;
@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 pub(super) fn run(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let (action, req) = request(a)?;
+    if action == "cancel" || (action == "release" && a.has("force")) {
+        user_only(&format!("task {action}"))?;
+    }
     let v = as_who(repo, a.get("agent"))?.call(req)?;
     if a.has("json") {
         println!("{v}");
