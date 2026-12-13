@@ -143,6 +143,12 @@ Every command accepts `--json`: one JSON line on stdout, including on error.
 
 Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid usage, `3` broker not running.
 
+`say -` reads the message from stdin (UTF-8, at most 32 KiB): `Get-Content notes.txt | AgentMesh.exe say -`.
+
+## Diagnostics
+
+`doctor [--json]` checks git, the repository and base branch, `user.email`, the broker, that tokens are ignored by git, `agentmesh.toml`, the installed exe and plugins (claude, copilot, opencode) and leftover worktrees. It prints one line per item, with the command that fixes each problem, and never changes anything. Exit code `0` if all is OK, `1` otherwise.
+
 ## Shutdown
 
 - `stop` refuses if tasks are running and lists them.

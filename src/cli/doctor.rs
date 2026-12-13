@@ -1,0 +1,179 @@
+//! `doctor`: read-only diagnostics, one line per item with the command that fixes it.
+
+use super::{Args, Fail};
+use crate::client::{Client, ClientError, Ident};
+use crate::repo::{self, Repo};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+struct Check {
+    name: &'static str,
+    ok: bool,
+    detail: String,
+    fix: String,
+}
+
+fn ok(name: &'static str, detail: impl Into<String>) -> Check {
+    Check { name, ok: true, detail: detail.into(), fix: String::new() }
+}
+
+fn bad(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Check {
+    Check { name, ok: false, detail: detail.into(), fix: fix.into() }
+}
+
+pub(super) fn run(a: &Args) -> Result<(), Fail> {
+    let cwd = std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?;
+    let mut checks = vec![match repo::check_git_version(&cwd) {
+        Ok(()) => ok("git", repo::git(&cwd, &["--version"]).unwrap_or_default()),
+        Err(e) => bad("git", e, "winget upgrade Git.Git"),
+    }];
+    match repo::discover(&cwd) {
+        Ok(r) => repo_checks(&r, &mut checks),
+        Err(e) => checks.push(bad("repository", e, "cd into the project's git repository (or: git init)")),
+    }
+    checks.push(installed_exe());
+    checks.extend(plugins());
+    let all_ok = checks.iter().all(|c| c.ok);
+    if a.has("json") {
+        let items: Vec<Value> =
+            checks.iter().map(|c| json!({"name": c.name, "ok": c.ok, "detail": c.detail, "fix": c.fix})).collect();
+        println!("{}", json!({"ok": all_ok, "checks": items}));
+    } else {
+        for c in &checks {
+            if c.ok {
+                println!("OK    {}: {}", c.name, c.detail);
+            } else {
+                println!("FAIL  {}: {}\n      fix: {}", c.name, c.detail, c.fix);
+            }
+        }
+    }
+    if !all_ok {
+        // Exit 1 without the generic error line: the report above already says what is wrong.
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn repo_checks(r: &Repo, checks: &mut Vec<Check>) {
+    let status = match Client::connect(r, &Ident::User) {
+        Ok(mut c) => c.call(json!({"op": "status"})).map(|s| (c, s)),
+        Err(e) => Err(e),
+    };
+    let base = status.as_ref().ok().and_then(|(_, s)| s["base"].as_str().map(String::from));
+    checks.push(match base.or_else(|| repo::current_branch(&r.root)) {
+        Some(b) => ok("repository", format!("{} (base branch {b})", r.root.display())),
+        None => bad("repository", format!("{}: no base branch (detached HEAD)", r.root.display()), "git switch main"),
+    });
+    checks.push(match repo::git(&r.root, &["config", "user.email"]) {
+        Ok(e) if !e.is_empty() => ok("user.email", e),
+        _ => bad("user.email", "not configured", "git config --global user.email \"you@example.com\""),
+    });
+    let mut active = None;
+    checks.push(match status {
+        Ok((mut c, s)) => {
+            active = c.call(json!({"op": "task", "action": "list"})).ok();
+            // shortcut: the broker's status has no version field, so only the pid is shown; add one there.
+            ok("broker", format!("running (pid {})", s["pid"]))
+        }
+        Err(ClientError::Offline) => bad("broker", "not running", "agentmesh start --background"),
+        Err(e) => bad("broker", e.to_string(), "agentmesh stop --force; agentmesh start --background"),
+    });
+    // `git check-ignore` exits 1 when the file is not ignored: repo::git turns that into Err.
+    checks.push(match repo::git(&r.root, &["check-ignore", "-q", ".agentmesh/tokens.json"]) {
+        Ok(_) => ok("tokens", ".agentmesh/tokens.json is ignored by git"),
+        Err(_) => bad(
+            "tokens",
+            ".agentmesh/tokens.json is visible to git",
+            "agentmesh start (adds the .gitignore lines); if already committed: git rm --cached .agentmesh/tokens.json",
+        ),
+    });
+    let cfg = crate::worker::config_path(r);
+    checks.push(if !cfg.exists() {
+        ok("agentmesh.toml", "not present (defaults)")
+    } else {
+        // Loads the whole config with its schema; an empty agent id never has an entry.
+        match crate::worker::agent_config(r, "") {
+            Ok(_) => ok("agentmesh.toml", cfg.display().to_string()),
+            Err(e) => bad("agentmesh.toml", e, format!("edit {}", cfg.display())),
+        }
+    });
+    checks.push(worktrees(r, active.as_ref()));
+}
+
+/// Folders under .agentmesh/worktrees whose task is merged, cancelled or unknown.
+fn worktrees(r: &Repo, tasks: Option<&Value>) -> Check {
+    let dir = r.dir.join("worktrees");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return ok("worktrees", "none") };
+    let Some(tasks) = tasks else {
+        return bad(
+            "worktrees",
+            "cannot tell which belong to active tasks: broker not running",
+            "agentmesh start --background",
+        );
+    };
+    let active: Vec<&str> = tasks["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| !matches!(t["state"].as_str(), Some(crate::task::MERGED | crate::task::CANCELLED)))
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    let stale: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && !active.contains(&e.file_name().to_string_lossy().as_ref()))
+        .map(|e| e.path())
+        .collect();
+    if stale.is_empty() {
+        return ok("worktrees", "no leftovers");
+    }
+    let names: Vec<String> = stale.iter().map(|p| p.display().to_string()).collect();
+    let fix: Vec<String> = stale.iter().map(|p| format!("git worktree remove \"{}\"", p.display())).collect();
+    bad(
+        "worktrees",
+        format!("leftovers not belonging to active tasks: {}", names.join(", ")),
+        format!("git worktree prune; {}", fix.join("; ")),
+    )
+}
+
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("AgentMesh"))
+}
+
+/// The copy that `setup` installs for the plugins must be this version.
+fn installed_exe() -> Check {
+    let fix = "agentmesh setup all";
+    let Some(exe) = data_dir().map(|d| d.join("bin").join("agentmesh.exe")) else {
+        return bad("installed exe", "LOCALAPPDATA variable missing", fix);
+    };
+    if !exe.exists() {
+        return bad("installed exe", format!("{} missing", exe.display()), fix);
+    }
+    let out = std::process::Command::new(&exe).arg("version").output();
+    let found = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let mine = format!("AgentMesh {}", env!("CARGO_PKG_VERSION"));
+    if found == mine {
+        ok("installed exe", format!("{} ({mine})", exe.display()))
+    } else {
+        bad("installed exe", format!("{} is '{found}', this is {mine}", exe.display()), fix)
+    }
+}
+
+fn plugins() -> Vec<Check> {
+    let data = data_dir().unwrap_or_default().join("plugins");
+    let opencode = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join(".config/opencode");
+    let has = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("agentmesh"));
+    [
+        ("plugin claude", has(&data.join("claude/agentmesh/.mcp.json")), "agentmesh setup claude"),
+        ("plugin copilot", has(&data.join("copilot/agentmesh/mcp.json")), "agentmesh setup copilot"),
+        (
+            "plugin opencode",
+            has(&opencode.join("opencode.json")) || has(&opencode.join("opencode.jsonc")),
+            "agentmesh setup opencode",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, present, fix)| if present { ok(name, "configured") } else { bad(name, "not configured", fix) })
+    .collect()
+}

@@ -12,7 +12,7 @@ pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
     if a.pos.is_empty() {
         return Err(Fail::Usage("say: missing text".into()));
     }
-    let text = a.pos.join(" ");
+    let text = if a.pos == ["-"] { read_stdin_text(std::io::stdin().lock())? } else { a.pos.join(" ") };
     let mut req = json!({"op": "say", "text": text});
     for (flag, key) in [("room", "room"), ("reply", "reply_to"), ("ref", "client_ref")] {
         if let Some(v) = a.get(flag) {
@@ -29,6 +29,25 @@ pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
         println!("{} {dest}", v["id"].as_str().unwrap_or("?"));
     }
     Ok(())
+}
+
+/// `say -`: the text from stdin (UTF-8, at most MAX_TEXT bytes), without the trailing newline.
+fn read_stdin_text(input: impl std::io::Read) -> Result<String, Fail> {
+    use crate::model::MAX_TEXT;
+    use std::io::Read;
+    let mut raw = Vec::new();
+    input.take(MAX_TEXT as u64 + 1).read_to_end(&mut raw).map_err(|e| Fail::Other(format!("say: stdin: {e}")))?;
+    if raw.len() > MAX_TEXT {
+        return Err(Fail::Other(format!(
+            "say: stdin is over the limit of {MAX_TEXT} bytes: for large content pass a path"
+        )));
+    }
+    let text = String::from_utf8(raw).map_err(|_| Fail::Other("say: stdin is not valid UTF-8".into()))?;
+    let text = text.trim_end_matches(['\r', '\n']);
+    if text.trim().is_empty() {
+        return Err(Fail::Usage("say: the text from stdin is empty".into()));
+    }
+    Ok(text.to_string())
 }
 
 /// Claude Code Stop hook: if there are new mentions it blocks the end of the turn and passes them
