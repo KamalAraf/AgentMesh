@@ -117,42 +117,49 @@ fn with_to_me(e: &Envelope, me: &str) -> Value {
 }
 
 /// `pipe` is only for the keepalive while waiting: whoever reads without waiting passes None.
+/// With `peek` an agent's cursor stays put and `cursor` is the value to ack once delivered;
+/// `ack: N` in the request only acks (until mod.rs routes a standalone `op: ack` to `ack`).
 pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>) -> Res {
+    if let Some(up_to) = req.get("ack") {
+        return ack(shared, who, &json!({"up_to": up_to}));
+    }
     let limit = req["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
     let me = who.name().to_string();
+    let subs = match who {
+        Who::User => vec![],
+        Who::Agent(a) => State::lock(shared).agents.get(a).map(|x| x.subs.clone()).unwrap_or_default(),
+    };
 
-    // History: messages before before_seq, without touching the cursor.
+    // History: messages before before_seq, without touching the cursor, with the stream's visibility.
     if let Some(before) = req["before_seq"].as_u64() {
         let room = req["room"].as_str().map(String::from);
         let view = State::lock(shared).log.view();
         let msgs = view
             .backward(before, limit, |e| {
                 let is_msg = matches!(e.kind.as_str(), "chat" | "system");
-                match &room {
-                    // A specific room: only its messages.
+                let shown = match &room {
                     Some(r) => is_msg && e.room.as_ref() == Some(r),
-                    // No room: the user sees everything, an agent the messages of all rooms.
+                    // No room: the user sees every event, an agent the messages of all rooms.
                     None => matches!(who, Who::User) || is_msg,
-                }
+                };
+                shown && visible(who, &subs, e)
             })
             .map_err(|e| err("io_error", e.to_string()))?;
         let more = msgs.len() == limit;
+        let oldest = msgs.iter().map(|e| e.seq).min();
         let msgs: Vec<Value> = msgs.iter().map(|e| with_to_me(e, &me)).collect();
-        return Ok(json!({"messages": msgs, "more": more}));
+        return Ok(json!({"messages": msgs, "more": more, "oldest": oldest}));
     }
 
     let peek = req["peek"] == Value::Bool(true);
     let wait = Duration::from_secs(req["wait_s"].as_u64().unwrap_or(0).min(MAX_WAIT_S));
     let deadline = Instant::now() + wait;
 
-    let (subs, start_after) = {
+    let start_after = {
         let st = State::lock(shared);
         match who {
-            Who::User => (vec![], req["after_seq"].as_u64().unwrap_or(st.log.last_seq())),
-            Who::Agent(a) => (
-                st.agents.get(a).map(|x| x.subs.clone()).unwrap_or_default(),
-                st.persisted.cursors.get(a).copied().unwrap_or(0),
-            ),
+            Who::User => req["after_seq"].as_u64().unwrap_or(st.log.last_seq()),
+            Who::Agent(a) => st.persisted.cursors.get(a).copied().unwrap_or(0),
         }
     };
 
@@ -207,26 +214,56 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>
     }
 
     let last_returned = msgs.last().map(|e| e.seq);
-    if let (Who::Agent(a), false) = (who, peek) {
-        let mut st = State::lock(shared);
-        let new_cursor = if more { last_returned.unwrap_or(start_after) } else { scanned };
-        let cur = st.persisted.cursors.entry(a.clone()).or_insert(0);
-        if new_cursor > *cur {
-            *cur = new_cursor;
-        }
-        for m in msgs.iter().filter(|m| m.to.iter().any(|t| t == a)) {
-            let (id, a2) = (m.id.clone(), a.clone());
-            st.append(shared, "receipt", &a2, |e| {
-                e.room = m.room.clone();
-                e.body = json!({"msg": id, "state": "presented"});
-            })
-            .map_err(io_err)?;
-        }
-    }
-    let cursor = match who {
-        Who::Agent(a) => State::lock(shared).persisted.cursors.get(a).copied(),
-        Who::User => last_returned.or(Some(scanned)),
+    // Where the next read starts once these messages are acked.
+    let next = if more { last_returned.unwrap_or(start_after) } else { scanned };
+    let cursor = match (who, peek) {
+        (Who::Agent(_), false) => ack(shared, who, &json!({"up_to": next}))?["cursor"].as_u64(),
+        (Who::Agent(_), true) => Some(next),
+        (Who::User, _) => last_returned.or(Some(scanned)),
     };
     let out: Vec<Value> = msgs.iter().map(|e| with_to_me(e, &me)).collect();
     Ok(json!({"messages": out, "more": more, "cursor": cursor}))
+}
+
+/// Moves an agent's cursor forward to `up_to` (never back, so repeating it is harmless) and records
+/// "presented" receipts for the messages addressed to it in the newly covered range.
+pub(super) fn ack(shared: &Shared, who: &Who, req: &Value) -> Res {
+    let Who::Agent(a) = who else {
+        return Err(err("forbidden", "only agents have a cursor"));
+    };
+    let up_to = req["up_to"].as_u64().ok_or_else(|| err("bad_request", "up_to missing"))?;
+    // The range is claimed under the lock: concurrent acks never record a receipt twice.
+    let (from, to, subs, view) = {
+        let mut st = State::lock(shared);
+        let to = up_to.min(st.log.last_seq());
+        let subs = st.agents.get(a).map(|x| x.subs.clone()).unwrap_or_default();
+        let view = st.log.view();
+        let cur = st.persisted.cursors.entry(a.clone()).or_insert(0);
+        let from = *cur;
+        if to <= from {
+            return Ok(json!({"cursor": from}));
+        }
+        *cur = to;
+        (from, to, subs, view)
+    };
+    let mut mine = Vec::new();
+    view.forward(from + 1, |e| {
+        if e.seq > to {
+            return false;
+        }
+        if e.to.iter().any(|t| t == a) && visible(who, &subs, &e) {
+            mine.push(e);
+        }
+        true
+    })
+    .map_err(|e| err("io_error", e.to_string()))?;
+    let mut st = State::lock(shared);
+    for m in &mine {
+        st.append(shared, "receipt", a, |e| {
+            e.room = m.room.clone();
+            e.body = json!({"msg": m.id, "state": "presented"});
+        })
+        .map_err(io_err)?;
+    }
+    Ok(json!({"cursor": to}))
 }
