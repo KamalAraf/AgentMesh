@@ -22,6 +22,3 @@ Thumbs.db
 # AgentMesh: stato locale della sessione (log, token, worktree); si versiona solo agentmesh.toml
 .agentmesh/*
 !.agentmesh/agentmesh.toml
-
-# Mappa del codice generata da graphify
-graphify-out/
