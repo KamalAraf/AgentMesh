@@ -17,6 +17,7 @@ fn summary_keeps_the_state_and_the_situation_written_by_an_agent() {
     r.ok(&["task", "new", "Add the retry", "--paths", "src"]);
     r.ok(&["say", "let's use exponential backoff"]);
     let file = r.dir.join(".agentmesh/AgentMesh-summary.md");
+    r.ok(&["summary"]); // the file is written with a throttle: reading the summary flushes it
     let text = std::fs::read_to_string(&file).unwrap();
     for want in ["### Open", "**task-1** Add the retry", "exponential backoff", "No agent has written it yet"] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
