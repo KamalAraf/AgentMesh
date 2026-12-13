@@ -17,6 +17,30 @@ const SESSION_META: &[&str] = &["ai.opencode/sessionID"];
 
 /// Regole per gli agenti: stesse parole nel campo `instructions`, in `agentmesh instructions`
 /// e (in forma breve) nelle descrizioni dei tool, perché non tutti i client passano `instructions`.
+/// La skill di AgentMesh, inclusa nell'eseguibile: plugin di `setup` e guida scritta dal broker.
+pub const SKILL: &str = include_str!("../AgentWorkers/Plugin/Claude/agentmesh/skills/agentmesh/SKILL.md");
+
+/// La guida per gli agenti: la skill senza il frontmatter, per le CLI che non caricano skill.
+pub fn guide() -> &'static str {
+    strip_frontmatter(SKILL)
+}
+
+/// Text after the YAML frontmatter (LF or CRLF); the whole text if there is none.
+fn strip_frontmatter(s: &str) -> &str {
+    let mut lines = s.split_inclusive('\n');
+    if lines.next().map(str::trim_end) != Some("---") {
+        return s;
+    }
+    let mut at = s.find('\n').map_or(s.len(), |i| i + 1);
+    for line in lines {
+        at += line.len();
+        if line.trim_end() == "---" {
+            return s[at..].trim_start();
+        }
+    }
+    s
+}
+
 pub fn agent_rules(agent: &str) -> String {
     format!(
         "Sei collegato ad AgentMesh come `{agent}`: una chat condivisa con l'utente e con altri agenti AI \
@@ -25,7 +49,9 @@ che lavorano sullo stesso repository.
 Regole:
 1. All'inizio della sessione chiama mesh_summary: dice cosa sta succedendo, perché e da dove ripartire. \
 Chiama mesh_inbox all'inizio di ogni lavoro, ai checkpoint e prima di chiudere il turno. \
-I messaggi marcati \"A TE\" ti menzionano e meritano una risposta; gli altri sono contesto.
+I messaggi marcati \"A TE\" ti menzionano e meritano una risposta; gli altri sono contesto. \
+Come si lavora con AgentMesh (ciclo dei task, review, conflitti, ruoli): skill `agentmesh` oppure, se non ce \
+l'hai, la guida `.agentmesh/AgentMesh-guide.md` nella radice del repository: leggila prima del primo task.
 2. Rispondi con mesh_say passando sempre reply_to con l'id del messaggio (msg-N).
 3. Menziona con @agent-id solo chi deve agire o rispondere. Usa @all solo se serve davvero a tutti.
 4. Non rispondere ai tuoi messaggi né a semplici conferme o ringraziamenti: evita le catene inutili.
@@ -626,6 +652,15 @@ pub fn run(repo: Result<Repo, String>, agent: Option<String>, provider: Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_lf_and_crlf_frontmatter_only() {
+        assert_eq!(strip_frontmatter("---\nname: x\n---\n\n# Title\nbody"), "# Title\nbody");
+        assert_eq!(strip_frontmatter("---\r\nname: x\r\n---\r\n\r\n# Title\r\n"), "# Title\r\n");
+        assert_eq!(strip_frontmatter("# No frontmatter\n---\n"), "# No frontmatter\n---\n");
+        assert_eq!(strip_frontmatter("---\nunterminated"), "---\nunterminated");
+        assert!(guide().starts_with("# AgentMesh"));
+    }
 
     #[test]
     fn formats_role_show_as_readable_text() {
