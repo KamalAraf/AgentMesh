@@ -1,6 +1,7 @@
 //! Command-line interface: arguments, dispatch and exit codes.
 
 mod broker;
+mod doctor;
 pub(crate) use broker::start_detached;
 mod merge;
 mod messages;
@@ -22,8 +23,8 @@ Usage: agentmesh <command> [options]
                                        stop the broker
   status [--json]                      broker status
   chat                                 open the chat on the running broker
-  say <text> [--room R] [--reply msg-N] [--agent ID] [--ref R] [--json]
-                                       post a message (@agent-id to mention)
+  say <text|-> [--room R] [--reply msg-N] [--agent ID] [--ref R] [--json]
+                                       post a message (@agent-id to mention; - reads stdin)
   inbox [agent-id | --agent ID] [--peek] [--wait S] [--limit N] [--room R --before N] [--json]
                                        without agent: latest messages; with agent: its stream
   agents [--json]                      registered agents
@@ -59,6 +60,8 @@ Usage: agentmesh <command> [options]
                                        review verdict (reviewer different from the assignee)
   merge preview                        simulate the cumulative merge of the approved tasks
   merge apply [--yes]                  apply the preview to the base branch (never push)
+  merge drop <resolve-task>            discard a stale resolve (the user only)
+  doctor [--json]                      read-only diagnostics, with the command that fixes each problem
   version                              version
 
 Options: --name value or --name=value; unknown options are a usage error (exit 2).
@@ -95,7 +98,7 @@ fn flags_of(cmd: &str) -> Option<&'static [&'static str]> {
     let flags: &[&str] = match cmd {
         "start" => &["background", "json"],
         "stop" => &["drain", "timeout", "force", "json"],
-        "status" | "agents" | "summary" => &["json"],
+        "status" | "agents" | "summary" | "doctor" => &["json"],
         "say" => &["room", "reply", "agent", "ref", "json"],
         "inbox" => &["agent", "peek", "wait", "limit", "room", "before", "hook", "json"],
         "role" => &["desc", "json"],
@@ -318,6 +321,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "start" => broker::start(&find_repo()?, a),
         "stop" => broker::stop(&find_repo()?, a),
         "status" => broker::status(&find_repo()?, a.has("json")),
+        "doctor" => doctor::run(a),
         "chat" => crate::chat::run(&find_repo()?).map_err(Fail::Other),
         "say" => messages::say(&find_repo()?, a),
         // The hook runs in every CLI session: outside a repository it does nothing.
