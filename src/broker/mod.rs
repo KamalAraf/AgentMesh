@@ -255,6 +255,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
     // Lock first (first pipe instance), then the log: two brokers never open the same log.
     let first = win::create_pipe_instance(&repo.pipe_name, &sec, true)
         .map_err(|e| format!("broker already running for this repository ({e})"))?;
+    let gitignore_warning = repo::check_tokens_ignored(&repo)?;
 
     let mut persisted: Persisted =
         std::fs::read(repo.state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
@@ -319,6 +320,13 @@ pub fn run(repo: Repo) -> Result<(), String> {
             e.body = json!({"text": format!("broker started (pid {pid})")});
         })
         .map_err(|e| e.to_string())?;
+        if let Some(text) = gitignore_warning {
+            st.append(&shared, "system", SYSTEM, |e| {
+                e.room = Some(GENERAL.into());
+                e.body = json!({"text": text});
+            })
+            .map_err(|e| e.to_string())?;
+        }
         st.save_snapshot(&repo);
     }
     // A summary open in an editor must not stop the broker: logged, retried on the next event.
