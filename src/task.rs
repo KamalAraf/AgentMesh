@@ -229,9 +229,10 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
     let outside = out_of_scope(&files, &task.paths);
     if !outside.is_empty() {
         return Err(format!(
-            "files outside the task scope ({}): only {} allowed. Restore those files to the fork point state or ask the user to widen the scope",
+            "files outside the task scope ({}): only {} allowed. Restore those files to the fork point state or ask the user to widen it with `agentmesh task paths {} --add <paths>`",
             outside.join(", "),
-            task.paths.join(", ")
+            task.paths.join(", "),
+            task.id
         ));
     }
     // Identity: all commits under the user's name, without AI co-authors.
@@ -268,7 +269,10 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
             with_coauthor.join(", ")
         ));
     }
-    let tagged = repo::git(&repo.root, &["log", "--format=%h%x09%(trailers:key=AgentMesh-Agent,valueonly)", &range])?;
+    let tagged = repo::git(
+        &repo.root,
+        &["log", "--format=%h%x09%(trailers:key=AgentMesh-Agent,valueonly,separator=%x2C)", &range],
+    )?;
     let untagged: Vec<&str> = tagged
         .lines()
         .filter(|l| l.split_once('\t').is_none_or(|(_, v)| v.trim().is_empty()))

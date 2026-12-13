@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 pub(super) fn run(repo: &Repo, a: &Args) -> Result<(), Fail> {
     let (action, req) = request(a)?;
-    if action == "cancel" || (action == "release" && a.has("force")) {
+    if matches!(action.as_str(), "cancel" | "paths") || (action == "release" && a.has("force")) {
         user_only(&format!("task {action}"))?;
     }
     let v = as_who(repo, a.get("agent"))?.call(req)?;
@@ -31,7 +31,7 @@ pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
 fn request(a: &Args) -> Result<(String, Value), Fail> {
     let Some(action) = a.pos.first().cloned() else {
         return Err(Fail::Usage(
-            "task: missing action (new, list, show, claim, done, block, retry, release, spawn, cancel)".into(),
+            "task: missing action (new, list, show, claim, done, block, retry, release, spawn, cancel, paths)".into(),
         ));
     };
     let rest = &a.pos[1..];
@@ -62,6 +62,17 @@ fn request(a: &Args) -> Result<(String, Value), Fail> {
             req["task"] = json!(id()?);
             req["force"] = json!(a.has("force"));
             req["confirm"] = json!(a.has("yes"));
+        }
+        "paths" => {
+            req["task"] = json!(id()?);
+            if !a.has("add") && !a.has("rm") {
+                return Err(Fail::Usage("task paths: give --add a,b and/or --rm a".into()));
+            }
+            for f in ["add", "rm"] {
+                if let Some(v) = a.get(f) {
+                    req[f] = json!(v);
+                }
+            }
         }
         "spawn" => {
             req["task"] = json!(id()?);

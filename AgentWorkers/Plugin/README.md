@@ -113,7 +113,7 @@ Any other MCP client (Amp, Crush, Goose, Augment…): register the stdio server 
 ## How they work together
 
 1. You (or an agent) split the work into tasks with separate `paths`: `agentmesh task new "..." --paths src/net`.
-2. Each agent claims a different task (`claim`) and works in its own `.agentmesh\worktrees\task-N` worktree. If two tasks touch the same files, the second claim is rejected.
+2. Each agent claims a different task (`claim`) and works in its own `.agentmesh\worktrees\task-N` worktree. If two tasks touch the same files, the second claim is rejected. Only you can widen a task's files: `agentmesh task paths task-N --add a,b`.
 3. Agents commit in their own worktree in your name and hand off with `done`. Another agent, or you, reviews the work.
 4. You integrate the changes: `agentmesh merge preview`, then `agentmesh merge apply`. If there is a conflict with the base branch, a resolution task is created for an agent to claim.
 5. You run pull and push from the terminal using your account.

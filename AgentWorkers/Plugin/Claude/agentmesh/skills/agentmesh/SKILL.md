@@ -54,7 +54,7 @@ Role memory should contain only information useful to future holders of that rol
 7. **Hand off.** Call `mesh_task` with `action: "done"`. AgentMesh checks:
    - the worktree is clean;
    - there is at least one commit;
-   - changed files are within the task's scope;
+   - changed files are within the task's scope (only the user widens it, with `task paths`);
    - author and committer are the user;
    - there are no `Co-authored-by` trailers;
    - no commit touches secret files (`.env*`, `*.pem`, `*.key`, or other `deny_paths`).

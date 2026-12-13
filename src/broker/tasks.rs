@@ -25,6 +25,7 @@ pub(super) fn handle(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         "retry" => retry(shared, who, req),
         "release" => release(shared, who, req),
         "cancel" => cancel(shared, who, req),
+        "paths" => paths(shared, who, req),
         "spawn" => workers::spawn(shared, who, req),
         other => Err(err("bad_request", format!("unknown action: '{other}'"))),
     };
@@ -136,18 +137,24 @@ fn string_list(v: &Value, field: &str) -> Result<Vec<String>, ApiError> {
     }
 }
 
-fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
-    let title = req["title"].as_str().unwrap_or("").trim().to_string();
-    if title.is_empty() || title.len() > MAX_TITLE {
-        return Err(err("bad_request", format!("title missing or longer than {MAX_TITLE} characters")));
-    }
+/// Normalized paths of `field`, without duplicates.
+fn path_list(req: &Value, field: &str) -> Result<Vec<String>, ApiError> {
     let mut paths = Vec::new();
-    for p in string_list(&req["paths"], "paths")? {
+    for p in string_list(&req[field], field)? {
         let p = task::normalize_path(&p).map_err(|m| err("bad_request", m))?;
         if !paths.contains(&p) {
             paths.push(p);
         }
     }
+    Ok(paths)
+}
+
+fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
+    let title = req["title"].as_str().unwrap_or("").trim().to_string();
+    if title.is_empty() || title.len() > MAX_TITLE {
+        return Err(err("bad_request", format!("title missing or longer than {MAX_TITLE} characters")));
+    }
+    let paths = path_list(req, "paths")?;
     if paths.is_empty() || paths.len() > MAX_PATHS {
         return Err(err(
             "bad_request",
@@ -571,6 +578,35 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
     // Cleanup never touches uncommitted changes; the branch stays.
     let warnings: Vec<String> = task::remove_worktree(&shared.repo, &t.id).err().into_iter().collect();
     Ok(json!({"task": t, "warnings": warnings}))
+}
+
+/// The user changes the scope of a task not yet merged or cancelled.
+fn paths(shared: &Shared, who: &Who, req: &Value) -> Res {
+    if !matches!(who, Who::User) {
+        return Err(err("forbidden", "paths is reserved to the user"));
+    }
+    let (add, rm) = (path_list(req, "add")?, path_list(req, "rm")?);
+    if add.is_empty() && rm.is_empty() {
+        return Err(err("bad_request", "give the paths to change with add and/or rm"));
+    }
+    let mut st = State::lock(shared);
+    let mut t = get(&st, req)?;
+    if t.is_terminal() {
+        return Err(err("bad_state", format!("{} is already {}", t.id, t.state)));
+    }
+    t.paths.retain(|p| !rm.contains(p));
+    for p in add {
+        if !t.paths.contains(&p) {
+            t.paths.push(p);
+        }
+    }
+    if t.paths.is_empty() || t.paths.len() > MAX_PATHS {
+        return Err(err("bad_request", format!("a task needs 1 to {MAX_PATHS} paths")));
+    }
+    let to: Vec<String> = t.assignee.iter().cloned().collect();
+    let text = format!("{} files changed by the user: {}", t.id, t.paths.join(", "));
+    record(&mut st, shared, USER, "paths", &t, to, text)?;
+    Ok(json!({"task": t}))
 }
 
 /// Running tasks, for stop and status.
