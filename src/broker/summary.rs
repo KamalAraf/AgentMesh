@@ -222,10 +222,9 @@ pub(super) fn maybe_ask(st: &mut State, shared: &Shared) {
     // of this request, which comes back here from `append`. The next one waits for the following threshold.
     st.recent.asks = st.recent.since.saturating_add(1) / every;
     let text = format!(
-        "@{pick} update the project summary: call mesh_summary to read the current state, then \
-mesh_summary with text: what is happening and why, decisions made, open problems, next steps \
-(at most about forty lines, nothing that is already in the state). If the repository has \
-graphify-out/GRAPH_REPORT.md (or you have the graphify skill), use it to say which parts of the code the tasks touch."
+        "@{pick} update the project summary: read mesh_summary, then write it with mesh_summary text \
+(what and why, decisions, open problems, next steps; max ~40 lines, nothing already in the state). \
+With graphify-out/GRAPH_REPORT.md or the graphify skill, name the code areas the tasks touch."
     );
     let _ = st.append(shared, "chat", SYSTEM, |e| {
         e.room = Some(GENERAL.into());
