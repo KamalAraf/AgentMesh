@@ -321,10 +321,10 @@ pub fn run(repo: Repo) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         st.save_snapshot(&repo);
     }
-    summary::flush(&shared, true).map_err(|e| {
+    // A summary open in an editor must not stop the broker: logged, retried on the next event.
+    if let Err(e) = summary::flush(&shared, true) {
         eprintln!("summary write failed: {e}");
-        e.to_string()
-    })?;
+    }
     summary::write_guide(&repo);
 
     let flush_shared = Arc::clone(&shared);
