@@ -60,15 +60,19 @@ pub fn read_line_limited(r: &mut impl BufRead, max: usize) -> io::Result<Option<
         if let Some(i) = avail.iter().position(|b| *b == b'\n') {
             buf.extend_from_slice(&avail[..i]);
             r.consume(i + 1);
-            return Ok(Some(buf));
+            return if buf.len() > max { Err(too_large()) } else { Ok(Some(buf)) };
         }
         let n = avail.len();
         buf.extend_from_slice(avail);
         r.consume(n);
         if buf.len() > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+            return Err(too_large());
         }
     }
+}
+
+fn too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "frame too large")
 }
 
 pub struct Client {
@@ -144,5 +148,9 @@ mod tests {
         let big = [b'x'; 50];
         let mut r = BufReader::with_capacity(8, &big[..]);
         assert!(read_line_limited(&mut r, 10).is_err());
+        // the limit holds also when the newline is in the buffer
+        let mut r = BufReader::with_capacity(64, &b"0123456789abc\nok\n"[..]);
+        assert!(read_line_limited(&mut r, 10).is_err());
+        assert_eq!(read_line_limited(&mut r, 10).unwrap(), Some(b"ok".to_vec()));
     }
 }

@@ -158,8 +158,12 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
     let mut depends_on = Vec::new();
     for d in string_list(&req["depends_on"], "depends_on")? {
         let n = task::parse_task_id(&d).ok_or_else(|| err("bad_request", format!("invalid dependency: '{d}'")))?;
-        if !st.tasks.contains_key(&n) {
-            return Err(err("unknown_task", format!("dependency {} does not exist", task::task_id(n))));
+        match st.tasks.get(&n) {
+            None => return Err(err("unknown_task", format!("dependency {} does not exist", task::task_id(n)))),
+            Some(d) if d.state == CANCELLED => {
+                return Err(err("bad_request", format!("dependency {} is cancelled: it will never be merged", d.id)));
+            }
+            _ => {}
         }
         depends_on.push(task::task_id(n));
     }
@@ -251,12 +255,28 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         }
         let mut t = get(&st, req)?;
         require_state(&t, &[OPEN], "claim")?;
-        let open_deps: Vec<&str> = t
-            .depends_on
-            .iter()
-            .filter(|d| task::parse_task_id(d).and_then(|n| st.tasks.get(&n)).is_none_or(|x| x.state != MERGED))
-            .map(String::as_str)
-            .collect();
+        // Refused, not cleared: the designated reviewer stays, so the review is still by another agent.
+        if t.reviewer.as_deref() == Some(agent.as_str()) {
+            return Err(err(
+                "forbidden",
+                format!("{agent} is the reviewer of {}: another agent must implement it", t.id),
+            ));
+        }
+        let dep_state = |d: &str| task::parse_task_id(d).and_then(|n| st.tasks.get(&n)).map(|x| x.state.clone());
+        let deps = || t.depends_on.iter().map(String::as_str);
+        let cancelled: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() == Some(CANCELLED)).collect();
+        if !cancelled.is_empty() {
+            return Err(err(
+                "deps_cancelled",
+                format!(
+                    "{} depends on cancelled tasks that will never be merged: {}. Ask the user to cancel {} or recreate it",
+                    t.id,
+                    cancelled.join(", "),
+                    t.id
+                ),
+            ));
+        }
+        let open_deps: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() != Some(MERGED)).collect();
         if !open_deps.is_empty() {
             return Err(err(
                 "deps_open",
@@ -371,7 +391,7 @@ fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mu
 
 fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
     let agent = agent_of(who, "done")?;
-    let before = {
+    let (before, base) = {
         let st = State::lock(shared);
         let t = get(&st, req)?;
         require_state(&t, &[RUNNING], "done")?;
@@ -381,9 +401,9 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
                 format!("{} belongs to {}, not to {agent}", t.id, t.assignee.as_deref().unwrap_or("nobody")),
             ));
         }
-        t
+        (t, st.persisted.base.clone().unwrap_or_default())
     };
-    let warnings = task::check_done(&shared.repo, &before, &crate::worker::deny_paths(&shared.repo))
+    let warnings = task::check_done(&shared.repo, &before, &base, &crate::worker::deny_paths(&shared.repo))
         .map_err(|m| err("not_ready", m))?;
     let mut st = State::lock(shared);
     unchanged(&st, &before)?;
@@ -537,6 +557,15 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
             to,
             format!("{} cancelled by the user: stop if you were working on it", t.id),
         )?;
+        // Dependents can never be claimed now: say so in their threads.
+        let dependents: Vec<Task> =
+            st.tasks.values().filter(|d| !d.is_terminal() && d.depends_on.contains(&t.id)).cloned().collect();
+        for d in dependents {
+            let to = [&d.created_by].into_iter().chain(&d.assignee).filter(|a| *a != USER && *a != SYSTEM);
+            let to = to.cloned().collect();
+            let text = format!("{} depends on {}, cancelled: cancel {} or recreate it without it", d.id, t.id, d.id);
+            record(&mut st, shared, SYSTEM, "dep_cancelled", &d, to, text)?;
+        }
         t
     };
     // Cleanup never touches uncommitted changes; the branch stays.

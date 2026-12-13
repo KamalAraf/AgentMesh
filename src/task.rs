@@ -185,10 +185,16 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 }
 
 /// `deny` are the secret-file patterns (`deny_paths`): no commit of the task may touch them.
-pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<String>, String> {
+pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Result<Vec<String>, String> {
     let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) else {
         return Err("the task has no branch: claim it first".into());
     };
+    // Base merged into the branch: its commits and files are not the task's. A resolve task forks
+    // from a preview, not from base, so there merge-base is not after the fork point and fp stays.
+    let baseline = repo::git(&repo.root, &["merge-base", branch, base])
+        .ok()
+        .filter(|mb| repo::git(&repo.root, &["merge-base", "--is-ancestor", fp, mb]).is_ok())
+        .unwrap_or_else(|| fp.clone());
     let path = worktree_path(repo, &task.id);
     let mut warnings = Vec::new();
     if path.exists() {
@@ -200,13 +206,14 @@ pub fn check_done(repo: &Repo, task: &Task, deny: &[String]) -> Result<Vec<Strin
             ));
         }
     }
-    let range = format!("{fp}..{branch}");
-    let count: u64 = repo::git(&repo.root, &["rev-list", "--count", &range])?.parse().unwrap_or(0);
+    let range = format!("{baseline}..{branch}");
+    // A branch whose only commits merge the base in has no work of its own.
+    let count: u64 = repo::git(&repo.root, &["rev-list", "--count", "--no-merges", &range])?.parse().unwrap_or(0);
     if count == 0 {
         return Err(format!("no commit on {branch} after the fork point: commit the work before task done"));
     }
     let files: Vec<String> =
-        repo::git(&repo.root, &["diff", "--name-only", fp, branch])?.lines().map(String::from).collect();
+        repo::git(&repo.root, &["diff", "--name-only", &baseline, branch])?.lines().map(String::from).collect();
     // All files touched by any commit: a secret added and then removed stays in the history.
     let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
     let mut secrets: Vec<&str> =

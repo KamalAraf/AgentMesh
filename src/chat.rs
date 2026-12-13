@@ -35,12 +35,17 @@ impl Style {
     }
 }
 
+/// Message text made safe to print: no terminal escapes or line rewrites (`\r`); keeps `\n` and `\t`.
+pub fn clean(s: &str) -> String {
+    s.chars().filter(|c| *c != '\r').map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c }).collect()
+}
+
 /// One readable line for an event; None for events that are not shown.
 pub fn render(e: &Value, style: &Style) -> Option<String> {
     let time = win::local_hms(e["ts"].as_str().unwrap_or(""));
     let room = e["room"].as_str().map(|r| format!("#{r} ")).unwrap_or_default();
     let from = e["from"].as_str().unwrap_or("?");
-    let text = e["body"]["text"].as_str().unwrap_or("");
+    let text = &clean(e["body"]["text"].as_str().unwrap_or(""));
     let id = e["id"].as_str().unwrap_or("");
     let line = match e["kind"].as_str().unwrap_or("") {
         "chat" => {

@@ -293,20 +293,24 @@ impl Job {
         unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
     }
 
-    /// Processes still alive in the job (0 if the information is not available).
-    pub fn active_processes(&self) -> u32 {
+    /// Processes still alive in the job.
+    pub fn active_processes(&self) -> io::Result<u32> {
         // SAFETY: buffer of the declared size.
         unsafe {
             let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
             let size = std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32;
-            let ok = QueryInformationJobObject(
+            if QueryInformationJobObject(
                 self.0.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut info).cast(),
                 size,
                 null_mut(),
-            );
-            if ok == 0 { 0 } else { info.ActiveProcesses }
+            ) == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(info.ActiveProcesses)
+            }
         }
     }
 }
