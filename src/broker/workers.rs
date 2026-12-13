@@ -163,11 +163,13 @@ fn supervise(
         }
     }
     // Ran out of limits or credits: the output or stderr (in the log) says so.
-    let limited = prompt_write.is_ok() && (!finished || code != Some(0)) && {
+    // A worker that exits cleanly may close stdin early (broken pipe): then its work stands.
+    let prompt_failed = prompt_write.err().filter(|_| !(finished && code == Some(0)));
+    let limited = prompt_failed.is_none() && (!finished || code != Some(0)) && {
         let log_text = read_log_tail(&log).unwrap_or_default();
         worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&log_text)
     };
-    let outcome = if let Err(reason) = prompt_write {
+    let outcome = if let Some(reason) = prompt_failed {
         Err(format!("failed to write worker prompt: {reason}; log: {}", log.display()))
     } else if limited {
         Err(format!("usage limit or credits exhausted; log: {}", log.display()))
