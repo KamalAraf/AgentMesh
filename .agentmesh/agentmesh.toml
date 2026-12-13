@@ -6,3 +6,7 @@ timeout = "45m"
 [providers.opencode]
 worker = ["opencode", "run", "--standalone", "-m", "opencode/big-pickle"]
 timeout = "45m"
+
+[providers.claude]
+worker = ["claude", "-p", "--allowedTools", "mcp__plugin_agentmesh_agentmesh__*,Bash(git:*),Bash(cargo:*),Read,Write,Edit,Glob,Grep"]
+timeout = "45m"
