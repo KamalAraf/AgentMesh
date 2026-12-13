@@ -37,10 +37,7 @@ impl Style {
 
 /// Message text made safe to print: no terminal escapes or line rewrites (`\r`); keeps `\n` and `\t`.
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| *c != '\r')
-        .map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c })
-        .collect()
+    s.chars().filter(|c| *c != '\r').map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c }).collect()
 }
 
 /// One readable line for an event; None for events that are not shown.

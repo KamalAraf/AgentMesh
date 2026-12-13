@@ -78,10 +78,9 @@ fn failed_bridge_write_does_not_consume_messages() {
         .unwrap();
     drop(child.stdout.take());
     let mut stdin = child.stdin.take().unwrap();
-    for l in [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        call(2, "mesh_inbox", json!({})),
-    ] {
+    for l in
+        [json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), call(2, "mesh_inbox", json!({}))]
+    {
         writeln!(stdin, "{l}").unwrap();
     }
     drop(stdin);
