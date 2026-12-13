@@ -85,11 +85,14 @@ struct State {
     /// Summary data that the rest of the state does not keep.
     recent: summary::Recent,
     summary_every: u32,
+    summary_dirty: bool,
+    summary_written_at: Option<Instant>,
 }
 
 struct Shared {
     repo: Repo,
     st: Mutex<State>,
+    summary_write: Mutex<()>,
     cv: Condvar,
     started: Instant,
     next_conn: AtomicU64,
@@ -158,7 +161,7 @@ impl State {
         self.note_event(&env);
         self.recent.note(&env);
         if matches!(kind, "task" | "chat" | "agent" | "summary") {
-            summary::write(self, shared);
+            self.summary_dirty = true;
             summary::maybe_ask(self, shared);
         }
         self.since_snapshot += 1;
@@ -292,6 +295,8 @@ pub fn run(repo: Repo) -> Result<(), String> {
         exhausted: HashMap::new(),
         recent,
         summary_every: crate::worker::summary_every(&repo),
+        summary_dirty: true,
+        summary_written_at: None,
     };
     for e in &replay {
         st.note_event(e);
@@ -301,6 +306,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
     let shared = Arc::new(Shared {
         repo: repo.clone(),
         st: Mutex::new(st),
+        summary_write: Mutex::new(()),
         cv: Condvar::new(),
         started: Instant::now(),
         next_conn: AtomicU64::new(1),
@@ -314,9 +320,25 @@ pub fn run(repo: Repo) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
         st.save_snapshot(&repo);
-        summary::write(&st, &shared);
     }
+    summary::flush(&shared, true).map_err(|e| {
+        eprintln!("summary write failed: {e}");
+        e.to_string()
+    })?;
     summary::write_guide(&repo);
+
+    let flush_shared = Arc::clone(&shared);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if let Err(e) = summary::flush(&flush_shared, false) {
+                eprintln!("summary write failed: {e}");
+            }
+            if State::lock(&flush_shared).stopping {
+                break;
+            }
+        }
+    });
 
     let mut pipe = first;
     loop {
@@ -380,6 +402,9 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(Who::User), "merge") => merge::handle(&shared, &req),
             (Some(Who::User), "stop") => match admin::stop(&shared, &req, &pipe) {
                 Ok(mut v) => {
+                    if let Err(e) = summary::flush(&shared, true) {
+                        eprintln!("summary write failed during shutdown: {e}");
+                    }
                     v["ok"] = Value::Bool(true);
                     let _ = respond(&pipe, &v);
                     win::flush_pipe(&pipe);

@@ -11,12 +11,15 @@ use crate::task::{self, Task};
 use crate::win;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::time::Duration;
 
 pub(super) const FILE: &str = "AgentMesh-summary.md";
 /// How to work with AgentMesh, for every CLI: the skill without frontmatter.
 pub(super) const GUIDE: &str = "AgentMesh-guide.md";
 const RECENT_MESSAGES: usize = 15;
 const LINE_MAX: usize = 240;
+const WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What the summary needs and the broker does not already keep: recent messages, last
 /// update of each task, the situation written by the last agent.
@@ -37,6 +40,27 @@ fn one_line(s: &str) -> String {
         Some((i, _)) => format!("{}…", &flat[..i]),
         None => flat,
     }
+}
+
+fn situation_text(text: &str) -> String {
+    let mut lines = text.trim().lines().peekable();
+    if lines.peek().is_some_and(|line| line.trim().eq_ignore_ascii_case("## Situation")) {
+        lines.next();
+        while lines.peek().is_some_and(|line| line.trim().is_empty()) {
+            lines.next();
+        }
+    }
+    lines
+        .map(|line| {
+            let level = line.chars().take_while(|c| *c == '#').count();
+            if (1..=5).contains(&level) && line.as_bytes().get(level) == Some(&b' ') {
+                format!("#{line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Recent {
@@ -86,7 +110,7 @@ pub(super) fn render(st: &State) -> String {
     s += &format!("How to work with AgentMesh: `.agentmesh/{GUIDE}` (or the `agentmesh` skill).\n\n");
     s += "## Situation\n\n";
     match &r.narrative {
-        Some((at, who, text)) => s += &format!("_Written by {who} at {at}._\n\n{}\n\n", text.trim()),
+        Some((at, who, text)) => s += &format!("_Written by {who} at {at}._\n\n{}\n\n", situation_text(text)),
         None => s += "No agent has written it yet: whoever can, write it with `mesh_summary`.\n\n",
     }
 
@@ -182,7 +206,6 @@ pub(super) fn render(st: &State) -> String {
     s
 }
 
-/// Rewrite the file. Called with the state locked, after the events that change the summary.
 /// Writes the guide if it is missing or from another AgentMesh version.
 pub(super) fn write_guide(repo: &crate::repo::Repo) {
     let path = repo.dir.join(GUIDE);
@@ -192,8 +215,28 @@ pub(super) fn write_guide(repo: &crate::repo::Repo) {
     }
 }
 
-pub(super) fn write(st: &State, shared: &Shared) {
-    let _ = super::write_atomic(&shared.repo.dir.join(FILE), render(st).as_bytes());
+/// Snapshot under the state lock, then write without holding it. Ordinary updates are throttled;
+/// explicit summary reads and shutdown force a flush.
+pub(super) fn flush(shared: &Shared, force: bool) -> io::Result<()> {
+    let _writer = shared.summary_write.lock().unwrap_or_else(|p| p.into_inner());
+    let text = {
+        let mut st = State::lock(shared);
+        if !st.summary_dirty || (!force && st.summary_written_at.is_some_and(|last| last.elapsed() < WRITE_INTERVAL)) {
+            return Ok(());
+        }
+        let text = render(&st);
+        st.summary_dirty = false;
+        text
+    };
+    let result = super::write_atomic(&shared.repo.dir.join(FILE), text.as_bytes());
+    {
+        let mut st = State::lock(shared);
+        st.summary_written_at = Some(std::time::Instant::now());
+        if result.is_err() {
+            st.summary_dirty = true;
+        }
+    }
+    result
 }
 
 /// Every `every` events without a new situation, ask a connected, free agent (not a headless
@@ -226,7 +269,7 @@ pub(super) fn maybe_ask(st: &mut State, shared: &Shared) {
 (what and why, decisions, open problems, next steps; max ~40 lines, nothing already in the state). \
 With graphify-out/GRAPH_REPORT.md or the graphify skill, name the code areas the tasks touch."
     );
-    let _ = st.append(shared, "chat", SYSTEM, |e| {
+    let _ = st.append(shared, "system", SYSTEM, |e| {
         e.room = Some(GENERAL.into());
         e.to = vec![pick.clone()];
         e.body = json!({"text": text});
@@ -235,17 +278,22 @@ With graphify-out/GRAPH_REPORT.md or the graphify skill, name the code areas the
 
 /// Op `summary`: read the summary; with `text` an agent (or the user) writes the situation.
 pub(super) fn handle(shared: &Shared, who: &Who, req: &Value) -> Res {
-    let mut st = State::lock(shared);
     if let Some(text) = req["text"].as_str() {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_TEXT {
             return Err(err("bad_request", format!("text empty or over {} KiB", MAX_TEXT / 1024)));
         }
+        let mut st = State::lock(shared);
         st.append(shared, "summary", who.name(), |e| {
             e.room = Some(GENERAL.into());
             e.body = json!({"text": text});
         })
         .map_err(io_err)?;
     }
+    flush(shared, true).map_err(|e| {
+        eprintln!("summary write failed: {e}");
+        io_err(e)
+    })?;
+    let st = State::lock(shared);
     Ok(json!({"text": render(&st), "path": shared.repo.dir.join(FILE).display().to_string()}))
 }
