@@ -7,6 +7,7 @@
 mod admin;
 mod merge;
 mod messages;
+mod roles;
 mod summary;
 mod tasks;
 mod workers;
@@ -37,6 +38,8 @@ const DEDUP_CAP: usize = 4096;
 struct Agent {
     provider: String,
     subs: Vec<Subscription>,
+    /// Ruolo (tag) scelto dall'agente o dall'utente; il suo file si legge solo a richiesta.
+    role: Option<String>,
 }
 
 struct Session {
@@ -191,9 +194,16 @@ impl State {
                 Agent {
                     provider: env.body["provider"].as_str().unwrap_or("").to_string(),
                     subs: vec![Subscription { room: GENERAL.into(), joined_seq: env.seq }],
+                    role: None,
                 },
             );
             self.persisted.cursors.entry(id.to_string()).or_insert(env.seq);
+        }
+        if env.kind == "agent"
+            && env.body["action"] == "role"
+            && let Some(agent) = env.body["agent"].as_str().and_then(|id| self.agents.get_mut(id))
+        {
+            agent.role = env.body["role"].as_str().map(String::from);
         }
         if let Some(r) = &env.client_ref {
             let key = (env.from.clone(), r.clone());
@@ -217,6 +227,11 @@ impl State {
 
     fn agent_ids(&self) -> Vec<String> {
         self.agents.keys().cloned().collect()
+    }
+
+    /// Coppie (agente, ruolo) degli agenti che hanno un ruolo.
+    fn roles(&self) -> Vec<(String, String)> {
+        self.agents.iter().filter_map(|(id, a)| Some((id.clone(), a.role.clone()?))).collect()
     }
 }
 
@@ -356,6 +371,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
             (Some(_), "agents") => Ok(admin::agents(&shared)),
             (Some(_), "status") => Ok(admin::status(&shared)),
             (Some(w), "summary") => summary::handle(&shared, w, &req),
+            (Some(w), "role") => roles::handle(&shared, w, &req),
             (Some(Who::User), "add") => admin::add(&shared, &req),
             (Some(Who::User), "agent_auto") => admin::agent_auto(&shared, &req),
             (Some(w), "task") => tasks::handle(&shared, w, &req),

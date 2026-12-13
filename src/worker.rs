@@ -220,7 +220,15 @@ pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
 }
 
 /// Il prompt del worker: task, regole e messaggi non letti del thread.
-pub fn prompt(t: &Task, agent: &str, worktree: &Path, unread: &str, deny: &[String]) -> String {
+/// `role`: nome del ruolo dell'agente e path del suo file (regole e memoria), se ne ha uno.
+pub fn prompt(
+    t: &Task,
+    agent: &str,
+    role: Option<(&str, &Path)>,
+    worktree: &Path,
+    unread: &str,
+    deny: &[String],
+) -> String {
     let mut s = format!(
         "Sei {agent}, un agente headless di AgentMesh. Lavora in autonomia sul task qui sotto, poi termina.\n\n\
 Task: {id} - {title}\n",
@@ -229,6 +237,13 @@ Task: {id} - {title}\n",
     );
     if !t.done_when.is_empty() {
         s += &format!("Fatto quando: {}\n", t.done_when);
+    }
+    if let Some((name, file)) = role {
+        // Solo il path: il prompt resta piccolo e il file si legge se serve.
+        s += &format!(
+            "Ruolo: {name}. Regole e memoria del ruolo: {} (leggilo prima di iniziare, se esiste).\n",
+            file.display()
+        );
     }
     s += &format!(
         "Cartella di lavoro (worktree git, già la tua directory corrente): {wt}\n\
@@ -291,6 +306,19 @@ mod tests {
 IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\n\
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@github\\copilot\\npm-loader.js\" %*\r\n";
     const OPENCODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n";
+
+    #[test]
+    fn prompt_points_to_the_role_file_only_when_there_is_a_role() {
+        let t: Task = serde_json::from_value(serde_json::json!({
+            "id": "task-1", "title": "T", "paths": ["src"], "state": "running", "created_by": "user"
+        }))
+        .unwrap();
+        let wt = Path::new("wt");
+        let file = Path::new("roles/tester.md");
+        let with = prompt(&t, "claude-1", Some(("tester", file)), wt, "", &[]);
+        assert!(with.contains("Ruolo: tester. Regole e memoria del ruolo: roles"), "{with}");
+        assert!(!prompt(&t, "claude-1", None, wt, "", &[]).contains("Ruolo:"));
+    }
 
     #[test]
     fn npm_shims_resolve_to_the_real_program() {

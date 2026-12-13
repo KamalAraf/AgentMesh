@@ -68,6 +68,17 @@ pub fn validate_agent_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Nome di un ruolo: stesse regole dell'id agente e diverso da id e alias degli agenti,
+/// così `@nome` resta non ambiguo.
+pub fn validate_role(name: &str, agents: &[String]) -> Result<(), String> {
+    validate_agent_id(name)
+        .map_err(|_| format!("ruolo non valido: '{name}' (usa minuscole, cifre e '-', per esempio tester)"))?;
+    if agents.iter().any(|a| a == name || alias_of(a) == name) {
+        return Err(format!("'{name}' è già l'id o l'alias di un agente: scegli un altro nome"));
+    }
+    Ok(())
+}
+
 /// Alias di un agente: l'id senza il suffisso numerico finale (`claude-1` -> `claude`).
 pub fn alias_of(id: &str) -> &str {
     match id.rsplit_once('-') {
@@ -120,7 +131,10 @@ impl std::fmt::Display for MentionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MentionError::Unknown(t) => {
-                write!(f, "@{t}: agente inesistente (vedi `agents`; per scrivere una @ letterale usa i backtick)")
+                write!(
+                    f,
+                    "@{t}: agente o ruolo inesistente o senza agenti (vedi `agents`; per scrivere una @ letterale usa i backtick)"
+                )
             }
             MentionError::Ambiguous(t, opts) => {
                 write!(f, "@{t} è ambiguo, scegli uno di: {}", opts.join(", "))
@@ -132,8 +146,14 @@ impl std::fmt::Display for MentionError {
     }
 }
 
-/// Trasforma le menzioni in destinatari. `@all` = tutti gli agenti tranne il mittente.
-pub fn resolve_mentions(tokens: &[String], agents: &[String], sender: &str) -> Result<Vec<String>, MentionError> {
+/// Trasforma le menzioni in destinatari. `@all` = tutti gli agenti tranne il mittente;
+/// `@ruolo` = gli agenti con quel ruolo (`roles`: coppie agente, ruolo), dopo id e alias.
+pub fn resolve_mentions(
+    tokens: &[String],
+    agents: &[String],
+    roles: &[(String, String)],
+    sender: &str,
+) -> Result<Vec<String>, MentionError> {
     let mut to: Vec<String> = Vec::new();
     let push = |id: &str, to: &mut Vec<String>| {
         if id != sender && !to.iter().any(|x| x == id) {
@@ -152,7 +172,15 @@ pub fn resolve_mentions(tokens: &[String], agents: &[String], sender: &str) -> R
         } else {
             let cands: Vec<String> = agents.iter().filter(|a| alias_of(a) == t).cloned().collect();
             match cands.len() {
-                0 => return Err(MentionError::Unknown(t.clone())),
+                0 => {
+                    let mut holders = roles.iter().filter(|(_, r)| r == t).peekable();
+                    if holders.peek().is_none() {
+                        return Err(MentionError::Unknown(t.clone()));
+                    }
+                    for (a, _) in holders {
+                        push(a, &mut to);
+                    }
+                }
                 1 => push(&cands[0], &mut to),
                 _ => return Err(MentionError::Ambiguous(t.clone(), cands)),
             }
@@ -307,27 +335,54 @@ mod tests {
     fn resolve_exact_alias_ambiguous_unknown() {
         let a = agents();
         let t = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(resolve_mentions(&t(&["claude-2"]), &a, "user").unwrap(), vec!["claude-2"]);
-        assert_eq!(resolve_mentions(&t(&["copilot"]), &a, "user").unwrap(), vec!["copilot-1"]);
+        assert_eq!(resolve_mentions(&t(&["claude-2"]), &a, &[], "user").unwrap(), vec!["claude-2"]);
+        assert_eq!(resolve_mentions(&t(&["copilot"]), &a, &[], "user").unwrap(), vec!["copilot-1"]);
         assert_eq!(
-            resolve_mentions(&t(&["claude"]), &a, "user"),
+            resolve_mentions(&t(&["claude"]), &a, &[], "user"),
             Err(MentionError::Ambiguous("claude".into(), t(&["claude-1", "claude-2"])))
         );
-        assert_eq!(resolve_mentions(&t(&["nessuno"]), &a, "user"), Err(MentionError::Unknown("nessuno".into())));
+        assert_eq!(resolve_mentions(&t(&["nessuno"]), &a, &[], "user"), Err(MentionError::Unknown("nessuno".into())));
     }
 
     #[test]
     fn resolve_all_excludes_sender_and_respects_fanout() {
         let a = agents();
-        let to = resolve_mentions(&["all".to_string()], &a, "claude-1").unwrap();
+        let to = resolve_mentions(&["all".to_string()], &a, &[], "claude-1").unwrap();
         assert_eq!(to, vec!["claude-2", "copilot-1", "opencode-1"]);
         let many: Vec<String> = (1..=7).map(|i| format!("bot-{i}")).collect();
-        assert_eq!(resolve_mentions(&["all".to_string()], &many, "user"), Err(MentionError::FanoutExceeded(7)));
+        assert_eq!(resolve_mentions(&["all".to_string()], &many, &[], "user"), Err(MentionError::FanoutExceeded(7)));
+    }
+
+    #[test]
+    fn resolve_role_mentions_after_ids_and_aliases() {
+        let a = agents();
+        let r = |p: &[(&str, &str)]| p.iter().map(|(x, y)| (x.to_string(), y.to_string())).collect::<Vec<_>>();
+        let roles = r(&[("claude-1", "tester"), ("copilot-1", "tester"), ("claude-2", "review")]);
+        let t = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(resolve_mentions(&t(&["tester"]), &a, &roles, "claude-1").unwrap(), vec!["copilot-1"]);
+        assert_eq!(
+            resolve_mentions(&t(&["tester", "claude-2"]), &a, &roles, "user").unwrap(),
+            t(&["claude-1", "copilot-1", "claude-2"])
+        );
+        // Un ruolo che nessuno ha non è un destinatario.
+        assert_eq!(resolve_mentions(&t(&["vuoto"]), &a, &roles, "user"), Err(MentionError::Unknown("vuoto".into())));
+        // Solo il mittente ha il ruolo: nessun destinatario, nessun errore.
+        assert!(resolve_mentions(&t(&["review"]), &a, &roles, "claude-2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn role_names_never_shadow_agents() {
+        let a = agents();
+        assert!(validate_role("tester", &a).is_ok());
+        assert!(validate_role("claude", &a).is_err());
+        assert!(validate_role("copilot-1", &a).is_err());
+        assert!(validate_role("all", &a).is_err());
+        assert!(validate_role("Tester", &a).is_err());
     }
 
     #[test]
     fn resolve_user_mention() {
-        let to = resolve_mentions(&["user".to_string()], &agents(), "claude-1").unwrap();
+        let to = resolve_mentions(&["user".to_string()], &agents(), &[], "claude-1").unwrap();
         assert_eq!(to, vec!["user"]);
     }
 

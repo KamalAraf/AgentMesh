@@ -140,7 +140,8 @@ pub(super) fn render(st: &State) -> String {
             .find(|t| t.assignee.as_deref() == Some(id) && task::LEASED.contains(&t.state.as_str()))
             .map(|t| format!(", su {}", t.id))
             .unwrap_or_default();
-        s += &format!("- {id} ({}), {online}{busy}\n", a.provider);
+        let role = a.role.as_deref().map(|r| format!(", ruolo {r}")).unwrap_or_default();
+        s += &format!("- {id} ({}){role}, {online}{busy}\n", a.provider);
     }
 
     s += "\n## Ultimi messaggi\n\n";

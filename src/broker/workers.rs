@@ -66,7 +66,10 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
         .filter(|v| v["messages"].as_array().is_some_and(|m| !m.is_empty()))
         .map(|v| crate::mcp::format_messages(&v, agent))
         .unwrap_or_default();
-    let prompt = worker::prompt(t, agent, &wt, &unread, &worker::deny_paths(&shared.repo));
+    let role = State::lock(shared).agents.get(agent).and_then(|a| a.role.clone());
+    let role_file = role.as_ref().map(|r| shared.repo.dir.join("roles").join(format!("{r}.md")));
+    let role = role.as_deref().zip(role_file.as_deref());
+    let prompt = worker::prompt(t, agent, role, &wt, &unread, &worker::deny_paths(&shared.repo));
     let logs = shared.repo.dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     prune_logs(&logs, MAX_LOGS);
