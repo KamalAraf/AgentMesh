@@ -37,22 +37,40 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
     use std::io::Read;
     let mut ignored = Vec::new();
     let _ = std::io::stdin().take(1024 * 1024).read_to_end(&mut ignored);
-    let run = || -> Result<Option<String>, ClientError> {
+    let run = || -> Result<(), ClientError> {
         let token = client::load_token(repo, agent).map_err(ClientError::Io)?;
         let mut c = Client::connect(repo, &Ident::Agent { id: agent.to_string(), token, session: false })?;
         let peek = c.call(json!({"op": "inbox", "peek": true}))?;
         let for_me = peek["messages"].as_array().is_some_and(|a| a.iter().any(|m| m["to_me"] == Value::Bool(true)));
         if !for_me {
-            return Ok(None);
+            return Ok(());
         }
-        Ok(Some(mcp::format_messages(&c.call(json!({"op": "inbox"}))?, agent)))
-    };
-    if let Ok(Some(text)) = run() {
         let reason = format!(
             "You have new messages in AgentMesh. Read them and reply with mesh_say (reply_to = message id) before finishing:
-{text}"
+{}",
+            mcp::format_messages(&peek, agent)
         );
-        println!("{}", json!({"decision": "block", "reason": reason}));
+        if write_out(&format!("{}\n", json!({"decision": "block", "reason": reason}))).is_ok() {
+            ack(&mut c, &peek)?;
+        }
+        Ok(())
+    };
+    let _ = run();
+    Ok(())
+}
+
+/// Writes all of `text` to stdout and flushes it: only then may the messages in it be acked.
+fn write_out(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
+/// Acks the cursor of a peek read once its messages were delivered (repeating it is harmless).
+fn ack(c: &mut Client, peek: &Value) -> Result<(), ClientError> {
+    if let Some(up_to) = peek["cursor"].as_u64() {
+        c.call(json!({"op": "inbox", "ack": up_to}))?;
     }
     Ok(())
 }
@@ -68,7 +86,9 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     }
     let (limit, wait, before) = (a.num("limit")?, a.num("wait")?, a.num("before")?);
     let mut c = as_who(repo, agent)?;
-    let mut req = json!({"op": "inbox", "peek": a.has("peek")});
+    // An agent's new messages are read with peek and acked only once printed.
+    let consume = agent.is_some() && before.is_none() && !a.has("peek");
+    let mut req = json!({"op": "inbox", "peek": agent.is_some()});
     if let Some(l) = limit {
         req["limit"] = json!(l);
     }
@@ -91,22 +111,26 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
         (None, Some(_)) => {}
     }
     let v = c.call(req)?;
+    let mut out = String::new();
     if a.has("json") {
-        println!("{v}");
-        return Ok(());
-    }
-    let style = chat::Style { color: win::enable_ansi() };
-    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
-    if msgs.is_empty() && agent.is_some() {
-        println!("no new messages");
-    }
-    for m in &msgs {
-        if let Some(l) = chat::render(m, &style) {
-            println!("{l}");
+        out = format!("{v}\n");
+    } else {
+        let style = chat::Style { color: win::enable_ansi() };
+        let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+        if msgs.is_empty() && agent.is_some() {
+            out.push_str("no new messages\n");
+        }
+        for l in msgs.iter().filter_map(|m| chat::render(m, &style)) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        if v["more"] == Value::Bool(true) {
+            out.push_str("(more messages available: repeat the command)\n");
         }
     }
-    if v["more"] == Value::Bool(true) {
-        println!("(more messages available: repeat the command)");
+    write_out(&out).map_err(|e| Fail::Other(format!("stdout: {e}")))?;
+    if consume {
+        ack(&mut c, &v)?;
     }
     Ok(())
 }
