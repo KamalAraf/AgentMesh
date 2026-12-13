@@ -53,6 +53,8 @@ Usage: agentmesh <command> [options]
                                        hand the task to a new headless agent of the CLI (claude,
                                        copilot, opencode) that restarts from its worktree
   task cancel <task>                   cancel the task (the user only)
+  task paths <task> [--add a,b] [--rm a]
+                                       change the files of the task (the user only)
   review <task> approve|changes <note> [--agent ID]
                                        review verdict (reviewer different from the assignee)
   merge preview                        simulate the cumulative merge of the approved tasks
@@ -60,7 +62,7 @@ Usage: agentmesh <command> [options]
   version                              version
 
 Options: --name value or --name=value; unknown options are a usage error (exit 2).
-task cancel, task release --force, merge apply --yes and stop --force: only the user, from their terminal
+task cancel, task paths, task release --force, merge apply --yes and stop --force: only the user, from their terminal
 (from a script or an orchestrator session the user starts: set AGENTMESH_AS_USER=1).
 There is one broker per git repository; only the MCP bridge of an already used project restarts it by itself.";
 
@@ -84,6 +86,8 @@ const VALUE_FLAGS: &[&str] = &[
     "to",
     "note",
     "desc",
+    "add",
+    "rm",
 ];
 
 /// Options each command accepts; `None` for an unknown command.
@@ -98,7 +102,21 @@ fn flags_of(cmd: &str) -> Option<&'static [&'static str]> {
         "add" => &["provider", "json"],
         "mcp" => &["agent", "provider", "repo"],
         "instructions" => &["agent"],
-        "task" => &["paths", "depends", "done-when", "reviewer", "role", "agent", "force", "yes", "to", "note", "json"],
+        "task" => &[
+            "paths",
+            "depends",
+            "done-when",
+            "reviewer",
+            "role",
+            "agent",
+            "force",
+            "yes",
+            "to",
+            "note",
+            "add",
+            "rm",
+            "json",
+        ],
         "review" => &["agent", "json"],
         "merge" => &["yes", "json"],
         "help" | "-h" | "--help" | "version" | "--version" | "-V" | "__broker" | "chat" | "setup" => &[],

@@ -129,7 +129,7 @@ AgentMesh.exe merge preview                             # simulation, no changes
 AgentMesh.exe merge apply                               # asks for confirmation, --ff-only, never pushes
 ```
 
-If an agent is blocked: use `task block`, then `task retry` (same agent, same branch) or `task release` (the task returns to `open` and resumes from its branch). The user can always run `task release --force` and `task cancel`.
+If an agent is blocked: use `task block`, then `task retry` (same agent, same branch) or `task release` (the task returns to `open` and resumes from its branch). The user can always run `task release --force` and `task cancel`, and widen a task's files with `task paths task-N --add a,b` (`--rm a` to drop one).
 
 `AgentMesh.exe help` lists all commands. Chat (`start` or `chat`) accepts the same commands with `/task`, `/review`, and `/merge`.
 
