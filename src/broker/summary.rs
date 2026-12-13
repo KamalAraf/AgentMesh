@@ -203,7 +203,9 @@ pub(super) fn maybe_ask(st: &mut State, shared: &Shared) {
         .unwrap_or(&online[st.recent.turn % online.len()])
         .clone();
     st.recent.turn += 1;
-    st.recent.asks += 1;
+    // Le soglie superate mentre nessuno era online valgono una sola richiesta; il +1 è l'evento
+    // di questa richiesta, che rientra qui da `append`. La prossima resta alla soglia seguente.
+    st.recent.asks = st.recent.since.saturating_add(1) / every;
     let text = format!(
         "@{pick} aggiorna il riassunto del progetto: chiama mesh_summary per leggere lo stato attuale, poi \
 mesh_summary con text: cosa sta succedendo e perché, decisioni prese, problemi aperti, prossimi passi \
