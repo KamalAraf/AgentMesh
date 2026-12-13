@@ -41,7 +41,7 @@ fn done_refuses_a_branch_with_only_the_base_merged() {
     r.ok(&["task", "new", "Src", "--paths", "src"]);
     r.ok(&["task", "claim", "task-1", "--agent", "a-1"]);
     merge_base_into_branch(&r);
-    assert!(r.err(&["task", "done", "task-1", "--agent", "a-1"]).contains("no changes"));
+    assert!(r.err(&["task", "done", "task-1", "--agent", "a-1"]).contains("no commit"));
 }
 
 #[test]
@@ -65,11 +65,8 @@ fn cancelled_dependency_is_rejected_and_announced() {
     assert!(e.contains("deps_cancelled") && e.contains("task-1"), "{e}");
     assert!(r.err(&["task", "new", "Third", "--paths", "x", "--depends", "task-1"]).contains("cancelled"));
 
-    let notice = r
-        .events()
-        .into_iter()
-        .find(|e| e["body"]["action"] == "dep_cancelled")
-        .expect("dependent thread told");
+    let notice =
+        r.events().into_iter().find(|e| e["body"]["action"] == "dep_cancelled").expect("dependent thread told");
     assert_eq!(notice["room"], "task-2");
     assert_eq!(notice["to"][0], "a-1");
 }

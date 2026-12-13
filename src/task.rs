@@ -207,15 +207,13 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
         }
     }
     let range = format!("{baseline}..{branch}");
-    let count: u64 = repo::git(&repo.root, &["rev-list", "--count", &range])?.parse().unwrap_or(0);
+    // A branch whose only commits merge the base in has no work of its own.
+    let count: u64 = repo::git(&repo.root, &["rev-list", "--count", "--no-merges", &range])?.parse().unwrap_or(0);
     if count == 0 {
         return Err(format!("no commit on {branch} after the fork point: commit the work before task done"));
     }
     let files: Vec<String> =
         repo::git(&repo.root, &["diff", "--name-only", &baseline, branch])?.lines().map(String::from).collect();
-    if files.is_empty() {
-        return Err(format!("no changes on {branch}: commit the work before task done"));
-    }
     // All files touched by any commit: a secret added and then removed stays in the history.
     let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
     let mut secrets: Vec<&str> =
