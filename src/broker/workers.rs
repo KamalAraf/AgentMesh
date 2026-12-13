@@ -7,14 +7,15 @@ use crate::task::{self, LEASED, OPEN, RUNNING, Task};
 use crate::win::{self, Job};
 use crate::worker::{self, AgentConfig};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Tail of the worker output that is kept (the rest is in the provider log, if any).
 const OUTPUT_TAIL: usize = 64 * 1024;
+const LOG_TAIL_BYTES: u64 = 8192;
 /// Worker logs kept in .agentmesh/logs.
 const MAX_LOGS: usize = 100;
 
@@ -118,6 +119,16 @@ fn read_tail(mut r: impl Read) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+fn read_log_tail(path: &Path) -> io::Result<String> {
+    let mut log = std::fs::File::open(path)?;
+    let len = log.metadata()?.len();
+    let start = len.saturating_sub(LOG_TAIL_BYTES);
+    log.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    log.take(LOG_TAIL_BYTES).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn supervise(
     shared: Arc<Shared>,
@@ -129,12 +140,11 @@ fn supervise(
     timeout: Duration,
     log: PathBuf,
 ) {
-    if let Some(mut stdin) = child.stdin.take() {
-        // In a thread: a large prompt must not block reading stdout.
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(prompt.as_bytes());
-        });
-    }
+    // In a thread: a large prompt must not block reading stdout.
+    let prompt_writer = child
+        .stdin
+        .take()
+        .map(|mut stdin| std::thread::spawn(move || stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())));
     let pid = child.id();
     let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
     let finished = win::wait_process(&child, timeout);
@@ -142,6 +152,9 @@ fn supervise(
     job.terminate();
     let code = child.wait().ok().and_then(|s| s.code());
     let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    let prompt_write = prompt_writer
+        .map(|writer| writer.join().unwrap_or_else(|_| Err("prompt writer panicked".to_string())))
+        .unwrap_or_else(|| Err("worker stdin was unavailable".to_string()));
     {
         let mut st = State::lock(&shared);
         // A retry may have already registered a new worker for the same task.
@@ -150,11 +163,13 @@ fn supervise(
         }
     }
     // Ran out of limits or credits: the output or stderr (in the log) says so.
-    let limited = (!finished || code != Some(0)) && {
-        let log_text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&tail_chars(&log_text, 8192))
+    let limited = prompt_write.is_ok() && (!finished || code != Some(0)) && {
+        let log_text = read_log_tail(&log).unwrap_or_default();
+        worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&log_text)
     };
-    let outcome = if limited {
+    let outcome = if let Err(reason) = prompt_write {
+        Err(format!("failed to write worker prompt: {reason}; log: {}", log.display()))
+    } else if limited {
         Err(format!("usage limit or credits exhausted; log: {}", log.display()))
     } else if !finished {
         Err(format!("worker stopped after the {}s timeout; log: {}", timeout.as_secs(), log.display()))
@@ -374,12 +389,16 @@ pub(super) fn terminate(st: &State, id: &str) -> Result<(), String> {
     let Some(w) = st.workers.get(id) else { return Ok(()) };
     w.job.terminate();
     for _ in 0..20 {
-        if w.job.active_processes() == 0 {
-            return Ok(());
+        match w.job.active_processes() {
+            Ok(0) => return Ok(()),
+            Ok(_) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("could not check whether the worker of {id} terminated: {e}")),
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
-    Err(format!("the worker of {id} still has {} live processes", w.job.active_processes()))
+    match w.job.active_processes() {
+        Ok(n) => Err(format!("the worker of {id} still has {n} live processes")),
+        Err(e) => Err(format!("could not check whether the worker of {id} terminated: {e}")),
+    }
 }
 
 /// For `agents`: the agent's mode and the dangerous flags of its worker.
@@ -419,5 +438,20 @@ mod tests {
         assert_eq!(tail_chars("aàb", 2), "[...] b");
         let kept = read_tail("x".repeat(3 * OUTPUT_TAIL).as_bytes()).len();
         assert!((OUTPUT_TAIL..=2 * OUTPUT_TAIL).contains(&kept), "{kept}");
+    }
+
+    #[test]
+    fn log_tail_reads_only_the_last_8192_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "agentmesh-log-tail-{}-{}.log",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let contents = format!("{}tail", "x".repeat(20 * 1024));
+        std::fs::write(&path, &contents).unwrap();
+        let tail = read_log_tail(&path).unwrap();
+        assert_eq!(tail.len(), 8192);
+        assert_eq!(tail, contents[contents.len() - 8192..]);
+        std::fs::remove_file(path).unwrap();
     }
 }
