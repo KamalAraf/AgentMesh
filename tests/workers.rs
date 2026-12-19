@@ -1,12 +1,11 @@
 //! Integration tests for headless workers (phase 5). Workers are real executables, without a shell:
 //! `git hash-object --stdin -w` stores the stdin it receives, `git commit` simulates finished work,
-//! `ping` a worker that never ends.
+//! `sleep_worker` a worker that never ends.
 
 mod common;
 
-use common::{TestRepo, commit_file, git};
+use common::{TestRepo, commit_file, git, pid_alive, sleep_worker};
 use serde_json::Value;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn setup(name: &str, toml: &str) -> TestRepo {
@@ -42,11 +41,6 @@ fn thread_chat(r: &TestRepo, task: &str) -> Vec<String> {
         .filter(|e| e["kind"] == "chat" && e["room"] == task)
         .filter_map(|e| e["body"]["text"].as_str().map(String::from))
         .collect()
-}
-
-fn pid_alive(pid: &str) -> bool {
-    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).contains(pid)
 }
 
 fn worker_pid(claim: &Value) -> String {
@@ -99,11 +93,13 @@ fn auto_start_worker_commits_and_goes_to_review() {
 
 #[test]
 fn timeout_and_cancel_kill_the_whole_worker() {
+    let sleep = sleep_worker(60);
     let r = setup(
         "kill",
-        "[agents.slow-1]\nworker = [\"ping\", \"-n\", \"60\", \"127.0.0.1\"]\ntimeout = \"2s\"\n\n\
-[agents.slow-2]\nworker = [\"ping\", \"-n\", \"60\", \"127.0.0.1\"]\n\n\
-[agents.yolo-1]\nworker = [\"x\", \"--dangerously-skip-permissions\"]\n",
+        &format!(
+            "[agents.slow-1]\nworker = {sleep}\ntimeout = \"2s\"\n\n[agents.slow-2]\nworker = {sleep}\n\n\
+[agents.yolo-1]\nworker = [\"x\", \"--dangerously-skip-permissions\"]\n"
+        ),
     );
     for a in ["slow-1", "slow-2", "yolo-1"] {
         r.ok(&["add", a, "--provider", "x"]);

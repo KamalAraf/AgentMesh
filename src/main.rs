@@ -10,8 +10,8 @@ mod mcp;
 mod merge;
 mod model;
 mod repo;
+mod sys;
 mod task;
-mod win;
 mod worker;
 
 fn main() -> std::process::ExitCode {

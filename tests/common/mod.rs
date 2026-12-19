@@ -116,6 +116,50 @@ impl TestRepo {
     }
 }
 
+/// TOML worker command that keeps running for `secs` seconds, without a shell.
+pub fn sleep_worker(secs: u32) -> String {
+    if cfg!(windows) { format!(r#"["ping", "-n", "{secs}", "127.0.0.1"]"#) } else { format!(r#"["sleep", "{secs}"]"#) }
+}
+
+/// true while the process runs (a zombie counts as ended).
+pub fn pid_alive(pid: &str) -> bool {
+    if cfg!(windows) {
+        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        return String::from_utf8_lossy(&out.stdout).contains(pid);
+    }
+    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+}
+
+/// Raw connection to the broker endpoint (same name computation as `repo::discover` and `sys`).
+#[cfg(windows)]
+pub type RawConn = std::fs::File;
+#[cfg(unix)]
+pub type RawConn = std::os::unix::net::UnixStream;
+
+pub fn connect_raw(r: &TestRepo) -> RawConn {
+    let canon = std::fs::canonicalize(r.dir.join(".git")).unwrap();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in canon.to_string_lossy().to_lowercase().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    #[cfg(windows)]
+    return std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\agentmesh-{h:016x}")).unwrap();
+    #[cfg(unix)]
+    {
+        let dir = match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => {
+                let uid = Command::new("id").arg("-u").output().unwrap();
+                std::env::temp_dir().join(format!("agentmesh-{}", String::from_utf8_lossy(&uid.stdout).trim()))
+            }
+        };
+        RawConn::connect(dir.join(format!("agentmesh-{h:016x}.sock"))).unwrap()
+    }
+}
+
 /// git in the given folder; expects success and returns stdout without trailing whitespace.
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").args(args).current_dir(dir).output().unwrap();

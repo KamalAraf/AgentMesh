@@ -5,7 +5,7 @@ use crate::chat;
 use crate::client::{self, Client, ClientError, Ident};
 use crate::mcp;
 use crate::repo::Repo;
-use crate::win;
+use crate::sys;
 use serde_json::{Value, json};
 
 pub(super) fn say(repo: &Repo, a: &Args) -> Result<(), Fail> {
@@ -134,7 +134,7 @@ pub(super) fn inbox(repo: &Repo, a: &Args) -> Result<(), Fail> {
     if a.has("json") {
         out = format!("{v}\n");
     } else {
-        let style = chat::Style { color: win::enable_ansi() };
+        let style = chat::Style { color: sys::enable_ansi() };
         let msgs = v["messages"].as_array().cloned().unwrap_or_default();
         if msgs.is_empty() && agent.is_some() {
             out.push_str("no new messages\n");

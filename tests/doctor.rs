@@ -39,13 +39,15 @@ fn say_reads_the_text_from_stdin_with_the_length_check() {
     assert_eq!(out.status.code(), Some(2), "empty text is a usage error");
 }
 
-/// `doctor --json` with LOCALAPPDATA and USERPROFILE pointing at `home`.
+/// `doctor --json` with the home and data folder variables of every platform pointing at `home`.
 fn doctor(r: &TestRepo, home: &Path) -> (Option<i32>, Value) {
     let out = Command::new(EXE)
         .args(["doctor", "--json"])
         .current_dir(&r.dir)
         .env("LOCALAPPDATA", home)
         .env("USERPROFILE", home)
+        .env("XDG_DATA_HOME", home)
+        .env("HOME", home)
         .output()
         .unwrap();
     (out.status.code(), serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap())
@@ -88,15 +90,22 @@ fn doctor_is_ok_on_a_healthy_setup_and_finds_leftover_worktrees() {
     let r = TestRepo::new("doctor-ok", true);
     r.start();
     let home = r.dir.join(".agentmesh").join("home");
-    let bin = home.join("AgentMesh/bin");
+    // Data folder of `sys::data_dir` with the variables set by `doctor`.
+    let data = if cfg!(windows) {
+        home.join("AgentMesh")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/AgentMesh")
+    } else {
+        home.join("agentmesh")
+    };
+    let bin = data.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy(EXE, bin.join("agentmesh.exe")).unwrap();
-    for (file, text) in [
-        ("AgentMesh/plugins/claude/agentmesh/.mcp.json", r#"{"mcpServers":{"agentmesh":{}}}"#),
-        ("AgentMesh/plugins/copilot/agentmesh/mcp.json", r#"{"mcpServers":{"agentmesh":{}}}"#),
-        (".config/opencode/opencode.json", r#"{"mcp":{"agentmesh":{}}}"#),
+    std::fs::copy(EXE, bin.join(format!("agentmesh{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    for (p, text) in [
+        (data.join("plugins/claude/agentmesh/.mcp.json"), r#"{"mcpServers":{"agentmesh":{}}}"#),
+        (data.join("plugins/copilot/agentmesh/mcp.json"), r#"{"mcpServers":{"agentmesh":{}}}"#),
+        (home.join(".config/opencode/opencode.json"), r#"{"mcp":{"agentmesh":{}}}"#),
     ] {
-        let p = home.join(file);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }

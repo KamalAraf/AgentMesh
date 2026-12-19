@@ -3,8 +3,8 @@
 use super::{KEEPALIVE, MAX_WAIT_S, Res, Shared, State, Who, err, io_err};
 use crate::log::LogView;
 use crate::model::{self, Envelope, GENERAL, MAX_HOPS, MAX_RESPONSE, MAX_TEXT, SYSTEM, Subscription, USER};
+use crate::sys::Conn;
 use serde_json::{Value, json};
-use std::fs::File;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -120,7 +120,7 @@ fn with_to_me(e: &Envelope, me: &str) -> Value {
 /// `pipe` is only for the keepalive while waiting: whoever reads without waiting passes None.
 /// With `peek` an agent's cursor stays put and `cursor` is the value to ack once delivered;
 /// `ack: N` in the request only acks (until mod.rs routes a standalone `op: ack` to `ack`).
-pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&File>) -> Res {
+pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&Conn>) -> Res {
     if let Some(up_to) = req.get("ack") {
         return ack(shared, who, &json!({"up_to": up_to}));
     }

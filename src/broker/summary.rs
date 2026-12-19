@@ -7,8 +7,8 @@
 
 use super::{Res, Shared, State, Who, err, io_err};
 use crate::model::{Envelope, GENERAL, MAX_TEXT, SYSTEM};
+use crate::sys;
 use crate::task::{self, Task};
-use crate::win;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -70,7 +70,7 @@ impl Recent {
             return;
         }
         let text = e.body["text"].as_str().unwrap_or("");
-        let at = win::local_hms(&e.ts);
+        let at = sys::local_hms(&e.ts);
         match e.kind.as_str() {
             "summary" => {
                 self.narrative = Some((at, e.from.clone(), text.to_string()));
@@ -105,7 +105,7 @@ pub(super) fn render(st: &State) -> String {
     s += &format!(
         "Base branch: {} · updated at {}\n\n",
         st.persisted.base.as_deref().unwrap_or("?"),
-        win::local_hms(&crate::model::now_rfc3339())
+        sys::local_hms(&crate::model::now_rfc3339())
     );
     s += &format!("How to work with AgentMesh: `.agentmesh/{GUIDE}` (or the `agentmesh` skill).\n\n");
     s += "## Situation\n\n";
