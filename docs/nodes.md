@@ -30,21 +30,30 @@ agentmesh stop && agentmesh start --background
 agentmesh node add pi              # prints the join command with a token, shown only once
 ```
 
-On the node:
+On the node (Linux, macOS, Raspberry Pi), the installer does the rest: answer yes to its last
+question, "Use this device as a node…", and give it the repository, the hub address, the name
+and the token. It clones the repository, joins the hub, and installs a service that runs
+`agentmesh node run` at every boot.
 
 ```sh
-./install.sh                       # see the README; then install and log in the CLIs it will run
-git clone <the repository> && cd <it>
+git clone https://github.com/KamalAraf/AgentMesh.git && cd AgentMesh
+./install.sh
+```
+
+Choose the helper CLIs in the installer (for example `claude`) and log in to each once on the
+node itself: `node run` reports which ones it finds.
+
+By hand, in a clone of the repository:
+
+```sh
 agentmesh node join 100.101.102.103:7733 --name pi --token <token>
 agentmesh node run
 ```
 
-Install and log in each helper CLI on the node itself (for example `claude`). `node run`
-reports which ones it finds.
+### Run as a service by hand
 
-### Run as a service
-
-Linux and Raspberry Pi (systemd user unit), `~/.config/systemd/user/agentmesh-node.service`:
+The installer writes these files itself. Linux and Raspberry Pi (systemd user unit),
+`~/.config/systemd/user/agentmesh-node.service`:
 
 ```ini
 [Unit]
@@ -53,7 +62,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=%h/src/myproject
-ExecStart=%h/.local/bin/agentmesh node run
+ExecStart=%h/.local/share/agentmesh/bin/agentmesh node run
 Restart=always
 RestartSec=5
 
@@ -74,7 +83,7 @@ macOS (launchd agent), `~/Library/LaunchAgents/dev.agentmesh.node.plist`:
 <plist version="1.0"><dict>
   <key>Label</key><string>dev.agentmesh.node</string>
   <key>ProgramArguments</key><array>
-    <string>/Users/me/.local/bin/agentmesh</string><string>node</string><string>run</string>
+    <string>/Users/me/Library/Application Support/AgentMesh/bin/agentmesh</string><string>node</string><string>run</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/me/src/myproject</string>
   <key>KeepAlive</key><true/>

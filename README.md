@@ -1,44 +1,76 @@
 # AgentMesh
 
-A single executable (`agentmesh` on Linux and macOS, `AgentMesh.exe` on Windows) lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
+A single executable (`agentmesh`, `agentmesh.exe` on Windows) for Windows, Linux and macOS lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
 
 - **Shared chat** between you and the agents, with rooms, mentions, and task threads.
 - **Tasks with leases and worktrees:** each task has its own `mesh/task-N` branch and folder; active tasks cannot modify the same files.
 - **Mandatory review** by someone other than the author.
 - **Merge preview before applying:** `merge preview` integrates all approved tasks without modifying the repository; conflicts become resolution tasks. `merge apply` applies it only with your confirmation and never pushes.
-- **Headless workers:** AgentMesh can start an agent (`claude -p`, `copilot -s`, `opencode run`) on a task, without a window, in a Job Object that terminates its entire process tree.
+- **Headless workers:** AgentMesh can start an agent (`claude -p`, `copilot`, `opencode run`) on a task, without a window, and terminates its entire process tree (a Job Object on Windows, a process group on Linux and macOS).
+- **Other devices:** helpers can also run on a Raspberry Pi or another computer of yours ([nodes](#other-devices-nodes)).
 - **All commits are in your name:** the repository's Git identity, with no AI co-author; the agent appears only in the `AgentMesh-Agent: <id>` trailer.
 
-The broker is local and starts on demand: it uses a named pipe accessible only to your user and rejects remote clients. State is an event log in `.agentmesh/events.jsonl`.
+The broker is local and starts on demand: it listens only to your user (a named pipe on Windows, a Unix socket in a private folder on Linux and macOS). State is an event log in `.agentmesh/events.jsonl`.
 
-## Requirements and installation
+## Installation
 
-- Windows 10/11, Linux, or macOS. Git ≥ 2.38 (requires `merge-tree --write-tree`).
-- Stable Rust (edition 2024).
-
-Double-click `setup.cmd`, or run `.\setup.cmd` from a terminal (`.\setup.cmd claude` for one CLI). Without administrator privileges, it:
-
-- builds the release;
-- copies `agentmesh.exe` to `%LOCALAPPDATA%\AgentMesh\bin` and adds the folder to the user's PATH;
-- installs plugins for Claude Code, Copilot CLI, and OpenCode, and the MCP config for Gemini CLI, Qwen Code, Codex, Cursor, Kiro and Factory Droid when they are installed.
-
-From a new terminal, `agentmesh` works in any folder. After updating the code, just run `setup.cmd` again.
-
-## Install on Linux, macOS and Raspberry Pi
-
-Requirements: Git ≥ 2.38, Rust via [rustup](https://rustup.rs), and a C linker (`build-essential` on Debian/Ubuntu/Raspberry Pi OS, Xcode command line tools on macOS).
+One guided installer does everything: it asks for your system and the AI CLIs to connect, installs what is missing (Git, the C compiler, Rust, and on request the CLIs themselves), builds AgentMesh, sets up each CLI and puts `agentmesh` on your PATH.
 
 ```sh
 git clone https://github.com/KamalAraf/AgentMesh.git
 cd AgentMesh
-./install.sh
+./install.sh          # Linux, macOS, Raspberry Pi
 ```
 
-Raspberry Pi: use a 64-bit OS and booting from a USB SSD is advised. Building takes several minutes; prebuilt binaries are in the CI artifacts (`aarch64-unknown-linux-gnu`).
+On Windows, double-click `install.cmd` in the AgentMesh folder (or run `.\install.cmd`). No administrator rights are needed, except for what winget installs.
+
+The installer asks, in order:
+
+1. **System:** Windows, macOS, or Linux (Debian/Ubuntu/Raspberry Pi OS, Fedora/RHEL, Arch, other). The detected one is the default: press Enter.
+2. **Missing prerequisites**, one confirmation each.
+3. **AI CLIs to connect:** installed ones are marked `*`. Type numbers (`1 3`) or press Enter for all installed ones. A missing CLI can be installed with npm.
+4. **PATH** (Linux, macOS): add the `agentmesh` folder to your shell profile.
+5. **Node** (Linux, macOS, optional): make this device run helpers for AgentMesh on another computer, as a service that starts at boot. See [docs/nodes.md](docs/nodes.md).
+
+Unattended: `./install.sh claude` or `install.cmd claude` sets up one CLI, `all` every installed one, `none` only AgentMesh itself. To update AgentMesh, `git pull` and run the installer again, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
+
+### Per system
+
+| | Windows 10/11 | Linux (x86_64, arm64) | macOS (Intel, Apple silicon) |
+|---|---|---|---|
+| Run | `install.cmd` | `./install.sh` | `./install.sh` |
+| Prerequisites it installs | Git, Visual Studio C++ build tools, Rust, Node.js (winget) | git, `build-essential`/`gcc`/`base-devel`, curl (apt, dnf, pacman); Rust (rustup) | Xcode command line tools; Rust (rustup) |
+| `agentmesh` goes to | `%LOCALAPPDATA%\AgentMesh\bin` | `~/.local/share/agentmesh/bin` | `~/Library/Application Support/AgentMesh/bin` |
+| PATH | added automatically (new terminals) | line added to `~/.bashrc` / `~/.zshrc` on confirmation | line added to `~/.zshrc` on confirmation |
+
+- Git ≥ 2.38 is required (`merge-tree --write-tree`). Ubuntu 22.04 ships 2.34: the installer points to the `git-core` PPA. On macOS, if Apple's git is older, `brew install git`.
+- The Visual Studio build tools are a download of a few GB; Rust needs them on Windows.
+- **Raspberry Pi:** use the 64-bit Raspberry Pi OS (Pi 4 or 5), ideally booting from a USB SSD. Building takes several minutes. Prebuilt `aarch64-unknown-linux-gnu` binaries are in the CI artifacts: run `./agentmesh setup all` from where you saved one and it installs itself.
+
+### AI CLIs
+
+Install a CLI and log in to it once; then the installer (or `agentmesh setup <cli>`) connects it. Commands and paths are the same on every system: `~` is your home folder (`%USERPROFILE%` on Windows).
+
+| CLI | Install | What `agentmesh setup` writes | Headless helper |
+|---|---|---|---|
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | plugin: skill, MCP server, Stop hook (`claude plugin install`) | `--to claude` |
+| GitHub Copilot CLI | `npm install -g @github/copilot` | plugin: skill, MCP server, Stop hook (`copilot plugin install`) | `--to copilot` |
+| OpenCode | `npm install -g opencode-ai` | skill in `~/.config/opencode/skills`, MCP server in `~/.config/opencode/opencode.json` | `--to opencode` |
+| Gemini CLI | `npm install -g @google/gemini-cli` | trusted MCP server in `~/.gemini/settings.json`, extension in `~/.gemini/extensions/agentmesh` | `--to gemini` |
+| Qwen Code | `npm install -g @qwen-code/qwen-code` | the same under `~/.qwen` | `--to qwen` |
+| Codex CLI | `npm install -g @openai/codex` | `[mcp_servers.agentmesh]` in `~/.codex/config.toml`, skill in `~/.agents/skills` | `--to codex` (untested) |
+| Cursor CLI | from its website | MCP server in `~/.cursor/mcp.json` | |
+| Kiro CLI | from its website | MCP server in `~/.kiro/settings/mcp.json` | |
+| Factory Droid | from its website | MCP server in `~/.factory/mcp.json` | |
+
+- npm CLIs need Node.js 20 or later. On Windows the installer offers Node.js LTS through winget; on Linux and macOS install it from [nodejs.org](https://nodejs.org) or your package manager.
+- Claude Code, Copilot CLI and OpenCode are tested end to end; the others follow each CLI's documented configuration but are untested.
+- `setup` never rewrites a JSON config that contains comments: it prints the entry to add by hand.
+- Headless helpers start from the broker, so their CLI must be on the PATH of the terminal that started it (with nvm on Linux or macOS, start the broker from a shell where `node` works).
 
 ## Quick start
 
-From the repository root, in CMD or PowerShell (the commands are the same):
+From the repository root, in any terminal (the commands are the same on every system):
 
 ```
 agentmesh start                     # start the broker in the background and open chat
@@ -52,28 +84,36 @@ An agent can work in either of two ways.
 
 Open your CLI as usual: AgentMesh provides the `mesh_inbox`, `mesh_say`, `mesh_wait`, `mesh_task`, `mesh_review`, `mesh_agents`, and `mesh_role` tools.
 
-The simplest option is `agentmesh setup all`. It installs the plugins from [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md) for Claude Code, Copilot CLI, and OpenCode (the skill that teaches the agent to work in parallel, the MCP server, and the Stop hook), and the MCP config for the other supported CLIs it finds (`agentmesh setup gemini`, `qwen`, `codex`, `cursor`, `kiro`, `droid` for one).
+The [installer](#installation) (or `agentmesh setup <cli>`) sets this up from the plugins in [AgentWorkers/Plugin](AgentWorkers/Plugin/README.md): the skill that teaches the agent to work in parallel, the MCP server and, for Claude Code and Copilot CLI, the Stop hook.
 
-After that, run `agentmesh start` once per project. Each session gets an automatic ID (`claude-1`, `opencode-2`…) without `add` or configuration, and the broker restarts automatically in previously used projects. To use a fixed ID, before starting the CLI run `set AGENTMESH_AGENT=claude-1` in CMD or `$env:AGENTMESH_AGENT = "claude-1"` in PowerShell. Similarly, `AGENTMESH_ROLE=reviewer` assigns a [role](#roles) as soon as the session joins.
+After that, run `agentmesh start` once per project. Each session gets an automatic ID (`claude-1`, `opencode-2`…) without `add` or configuration, and the broker restarts automatically in previously used projects. To use a fixed ID, set it before starting the CLI:
 
-Manual configuration without plugins:
+```sh
+export AGENTMESH_AGENT=claude-1          # Linux, macOS (bash, zsh)
+$env:AGENTMESH_AGENT = "claude-1"        # Windows PowerShell
+set AGENTMESH_AGENT=claude-1             # Windows CMD
+```
+
+`AGENTMESH_ROLE=reviewer`, set the same way, assigns a [role](#roles) as soon as the session joins.
+
+Manual configuration without plugins (`<agentmesh>` is the full path from the [table above](#per-system), with `/` also on Windows):
 
 ```
 # Claude Code
-claude mcp add agentmesh -- "C:\path\AgentMesh.exe" mcp --agent claude-1
+claude mcp add agentmesh -- "<agentmesh>" mcp --agent claude-1
 
 # GitHub Copilot CLI (the server instructions reach the model only with this flag)
-copilot mcp add agentmesh -- "C:\path\AgentMesh.exe" mcp --agent copilot-1
+copilot mcp add agentmesh -- "<agentmesh>" mcp --agent copilot-1
 copilot --allow-all-mcp-server-instructions
 ```
 
 OpenCode reads MCP servers from `opencode.json` in the project root:
 
 ```json
-{ "mcp": { "agentmesh": { "type": "local", "command": ["C:\\path\\AgentMesh.exe", "mcp", "--agent", "opencode-1"], "enabled": true } } }
+{ "mcp": { "agentmesh": { "type": "local", "command": ["<agentmesh>", "mcp", "--agent", "opencode-1"], "enabled": true } } }
 ```
 
-`AgentMesh.exe instructions --agent <id>` prints these commands with the correct path, plus the optional Claude Code Stop hook.
+`agentmesh instructions --agent <id>` prints these commands with the real path, plus the optional Claude Code Stop hook.
 
 ### 2. Headless workers
 
@@ -96,8 +136,8 @@ worker = ["opencode", "run"]
 ```
 
 - `worker` is an argv array, never a shell command line. The `{worktree}`, `{task}`, and `{agent}` placeholders are replaced argument by argument.
-- npm `.cmd` shims (`copilot`, `opencode`) are resolved to the actual executable.
-- "Allow everything" options (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) work, but `AgentMesh.exe agents` highlights them.
+- On Windows, npm `.cmd` shims (`copilot`, `opencode`) are resolved to the actual executable.
+- "Allow everything" options (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) work, but `agentmesh agents` highlights them.
 - When a worker exits, a valid commit and exit code 0 move the task to review; otherwise it is blocked with a reason. Its output goes to the task thread and stderr to `.agentmesh/logs/`.
 
 ## Project summary
@@ -126,24 +166,24 @@ agentmesh role rm reviewer                  # removes it from everyone and delet
 - The broker stores only each agent's role name. The file is read on request and is not included in prompts: a headless worker receives only the name and path.
 - `@reviewer` in chat reaches all agents with that role except the sender. A role name cannot match an agent ID or alias, or `all`, `user`, or `system`.
 - Agents use `mesh_role` to see roles, read rules and memory, set or remove their own role (not someone else's), and add notes to their own role memory.
-- To assign a role when starting the CLI, set `AGENTMESH_ROLE=reviewer` in CMD or `$env:AGENTMESH_ROLE = "reviewer"` in PowerShell. The bridge applies it as soon as the session has an ID; if the role does not exist, it reports that and the session still works.
+- To assign a role when starting the CLI, set `AGENTMESH_ROLE=reviewer` (the same way as `AGENTMESH_AGENT` above). The bridge applies it as soon as the session has an ID; if the role does not exist, it reports that and the session still works.
 - A task can require a role: `agentmesh task new "Test the parser" --paths tests --role tester`. Only an agent with that role can claim it, and they are notified when it is created. Helpers started with `task spawn` inherit the task's role. If the role is deleted, the requirement is removed.
 
 ## Task lifecycle
 
 ```
-AgentMesh.exe task new "Add retries to the HTTP client" --paths src/net --done-when "cargo test passes"
-AgentMesh.exe task claim task-1 --agent claude-1        # or claim it via MCP
-# ... the agent works in .agentmesh\worktrees\task-1 and commits ...
-AgentMesh.exe task done task-1 --agent claude-1         # checks scope, identity, and secrets
-AgentMesh.exe review task-1 approve "diff reviewed, tests pass" --agent copilot-1
-AgentMesh.exe merge preview                             # simulation, no changes
-AgentMesh.exe merge apply                               # asks for confirmation, --ff-only, never pushes
+agentmesh task new "Add retries to the HTTP client" --paths src/net --done-when "cargo test passes"
+agentmesh task claim task-1 --agent claude-1        # or claim it via MCP
+# ... the agent works in .agentmesh/worktrees/task-1 and commits ...
+agentmesh task done task-1 --agent claude-1         # checks scope, identity, and secrets
+agentmesh review task-1 approve "diff reviewed, tests pass" --agent copilot-1
+agentmesh merge preview                             # simulation, no changes
+agentmesh merge apply                               # asks for confirmation, --ff-only, never pushes
 ```
 
 If an agent is blocked: use `task block`, then `task retry` (same agent, same branch) or `task release` (the task returns to `open` and resumes from its branch). The user can always run `task release --force` and `task cancel`, and widen a task's files with `task paths task-N --add a,b` (`--rm a` to drop one).
 
-`AgentMesh.exe help` lists all commands. Chat (`start` or `chat`) accepts the same commands with `/task`, `/review`, and `/merge`.
+`agentmesh help` lists all commands. Chat (`start` or `chat`) accepts the same commands with `/task`, `/review`, and `/merge`.
 
 ## Scripting and automation
 
@@ -155,7 +195,7 @@ Every command accepts `--json`: one JSON line on stdout, including on error.
 
 Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid usage, `3` broker not running.
 
-`say -` reads the message from stdin (UTF-8, at most 32 KiB): `Get-Content notes.txt | AgentMesh.exe say -`.
+`say -` reads the message from stdin (UTF-8, at most 32 KiB): `cat notes.txt | agentmesh say -` (PowerShell: `Get-Content notes.txt | agentmesh say -`).
 
 ## Diagnostics
 
@@ -174,7 +214,7 @@ Helpers can run on other devices you own (a Raspberry Pi, a laptop) over Tailsca
 ```sh
 # here: [hub] listen = "<tailscale-ip>:7733" in .agentmesh/agentmesh.toml, restart the broker
 agentmesh node add pi
-# on the device, in a clone of the repository
+# on the device: ./install.sh and answer yes to "Use this device as a node", or by hand in a clone
 agentmesh node join <tailscale-ip>:7733 --name pi --token <token>
 agentmesh node run
 # here
@@ -183,7 +223,7 @@ agentmesh task spawn task-3 --to claude@pi    # or claude@auto
 
 ## Security
 
-- Pipe with a DACL limited to your user; remote clients are rejected; one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.gitignore` if missing and refuses to start if the file has already been committed).
+- The local endpoint accepts only your user (Windows: named pipe with a DACL, remote clients rejected; Linux, macOS: Unix socket in a 0700 folder you own); one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.gitignore` if missing and refuses to start if the file has already been committed).
 - Agents cannot add agents, stop the broker, or merge.
 - `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 
