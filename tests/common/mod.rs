@@ -19,6 +19,9 @@ impl TestRepo {
         let dir = std::env::temp_dir().join(format!("agentmesh-it-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // The path the broker reports: no 8.3 short names (Windows CI), no /var symlink (macOS).
+        let real = dir.canonicalize().unwrap();
+        let dir = PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
         let git = |args: &[&str]| {
             let ok = Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success();
             assert!(ok, "git {args:?}");
