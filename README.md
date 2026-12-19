@@ -1,6 +1,6 @@
 # AgentMesh
 
-[![npm](https://img.shields.io/npm/v/agentmesh)](https://www.npmjs.com/package/agentmesh)
+[![npm](https://img.shields.io/npm/v/agentmesh-skill)](https://www.npmjs.com/package/agentmesh-skill)
 [![release](https://img.shields.io/github/v/release/KamalAraf/AgentMesh)](https://github.com/KamalAraf/AgentMesh/releases/latest)
 [![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
@@ -42,10 +42,10 @@ Pick one of these three ways.
 **With npm** (recommended):
 
 ```sh
-npx agentmesh setup all
+npx agentmesh-skill setup all
 ```
 
-This copies `agentmesh` into your user folder (see the [table below](#per-system)), adds it to your PATH on Windows (on Linux and macOS it prints the line to add), and connects every AI CLI it finds. To connect only one, name it: `npx agentmesh setup claude`. To update, run `npx agentmesh@latest setup all`, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
+This copies `agentmesh` into your user folder (see the [table below](#per-system)), adds it to your PATH on Windows (on Linux and macOS it prints the line to add), and connects every AI CLI it finds. To connect only one, name it: `npx agentmesh-skill setup claude`. To update, run `npx agentmesh-skill@latest setup all`, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
 
 **From a release, without Node.js:** download the archive for your system from the [latest release](https://github.com/KamalAraf/AgentMesh/releases/latest), unpack it and run `./agentmesh setup all` (on Windows `.\agentmesh.exe setup all`). The archives for Linux are static builds that run on any distribution, Raspberry Pi OS included. If macOS refuses to open the file, run `xattr -d com.apple.quarantine agentmesh` first.
 

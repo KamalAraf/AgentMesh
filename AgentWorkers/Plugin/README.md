@@ -25,7 +25,7 @@ The `agentmesh` skill is identical in every folder that has one. It explains to 
 
 ## Installation
 
-The quickest way is `npx agentmesh setup all`. From source, the guided installer in the AgentMesh root does everything: `install.cmd` on Windows (double-click), `./install.sh` on Linux, macOS and Raspberry Pi. On Windows, `setup.cmd` in a folder here runs it for that CLI only. If the executable is already installed, you can also run:
+The quickest way is `npx agentmesh-skill setup all`. From source, the guided installer in the AgentMesh root does everything: `install.cmd` on Windows (double-click), `./install.sh` on Linux, macOS and Raspberry Pi. On Windows, `setup.cmd` in a folder here runs it for that CLI only. If the executable is already installed, you can also run:
 
 ```
 agentmesh setup all     # or one of: claude copilot opencode gemini qwen codex cursor kiro droid

@@ -16,6 +16,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - Nodes: helpers that run on your other devices (a Raspberry Pi, a laptop) over Tailscale.
 - `agentmesh setup` for Claude Code, GitHub Copilot CLI, OpenCode, Gemini CLI, Qwen Code, Codex, Cursor, Kiro and Factory Droid.
 - `agentmesh doctor`, and `--json` output on every command.
-- Guided installers (`install.cmd`, `install.sh`), prebuilt binaries for five platforms and the `agentmesh` npm package.
+- Guided installers (`install.cmd`, `install.sh`), prebuilt binaries for five platforms and the `agentmesh-skill` npm package.
 
 [0.1.0]: https://github.com/KamalAraf/AgentMesh/releases/tag/v0.1.0
