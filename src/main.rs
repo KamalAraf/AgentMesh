@@ -9,6 +9,7 @@ mod log;
 mod mcp;
 mod merge;
 mod model;
+mod node;
 mod repo;
 mod sys;
 mod task;

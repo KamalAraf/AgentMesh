@@ -5,6 +5,7 @@ mod doctor;
 pub(crate) use broker::start_detached;
 mod merge;
 mod messages;
+mod node;
 mod roles;
 mod setup;
 mod tasks;
@@ -50,9 +51,10 @@ Usage: agentmesh <command> [options]
   task block <task> <reason> [--agent ID]     stop the work (then retry or release)
   task release <task> [--agent ID | --force [--yes]]
                                        free the lease (the user with --force)
-  task spawn <task> [--to <cli>] [--note T] [--yes]
+  task spawn <task> [--to <cli>[@node|@auto]] [--note T] [--yes]
                                        hand the task to a new headless agent of the CLI (claude,
-                                       copilot, opencode) that restarts from its worktree
+                                       copilot, opencode) that restarts from its worktree; @node runs
+                                       it on that device, @auto on the least busy one
   task cancel <task>                   cancel the task (the user only)
   task paths <task> [--add a,b] [--rm a]
                                        change the files of the task (the user only)
@@ -61,6 +63,10 @@ Usage: agentmesh <command> [options]
   merge preview                        simulate the cumulative merge of the approved tasks
   merge apply [--yes]                  apply the preview to the base branch (never push)
   merge drop <resolve-task>            discard a stale resolve (the user only)
+  node add <name>|rm <name>|list [--json]
+                                       devices that run helpers for this broker (needs [hub] listen)
+  node join <hub-ip:port> --name N --token T | node run
+                                       on the device, in a clone: join the hub, then serve it
   doctor [--json]                      read-only diagnostics, with the command that fixes each problem
   version                              version
 
@@ -91,6 +97,8 @@ const VALUE_FLAGS: &[&str] = &[
     "desc",
     "add",
     "rm",
+    "name",
+    "token",
 ];
 
 /// Options each command accepts; `None` for an unknown command.
@@ -121,6 +129,7 @@ fn flags_of(cmd: &str) -> Option<&'static [&'static str]> {
             "json",
         ],
         "review" => &["agent", "json"],
+        "node" => &["name", "token", "json"],
         "merge" => &["yes", "json"],
         "help" | "-h" | "--help" | "version" | "--version" | "-V" | "__broker" | "chat" | "setup" => &[],
         _ => return None,
@@ -334,6 +343,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "task" => tasks::run(&find_repo()?, a),
         "review" => merge::review(&find_repo()?, a),
         "merge" => merge::merge(&find_repo()?, a),
+        "node" => node::run(&find_repo()?, a),
         "mcp" => {
             let cwd = match a.get("repo") {
                 Some(p) => std::path::PathBuf::from(p),

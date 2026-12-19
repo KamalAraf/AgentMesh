@@ -7,6 +7,7 @@
 mod admin;
 mod merge;
 mod messages;
+mod nodes;
 mod roles;
 mod summary;
 mod tasks;
@@ -87,6 +88,8 @@ struct State {
     summary_every: u32,
     summary_dirty: bool,
     summary_written_at: Option<Instant>,
+    /// Helpers placed on a node by `task spawn --to <cli>@<node>`: their worker runs there.
+    placement: HashMap<String, String>,
 }
 
 struct Shared {
@@ -96,6 +99,9 @@ struct Shared {
     cv: Condvar,
     started: Instant,
     next_conn: AtomicU64,
+    /// Separate lock, always taken after `st` when both are needed.
+    nodes: Mutex<nodes::Nodes>,
+    nodes_cv: Condvar,
 }
 
 #[derive(Debug)]
@@ -297,6 +303,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         summary_every: crate::worker::summary_every(&repo),
         summary_dirty: true,
         summary_written_at: None,
+        placement: HashMap::new(),
     };
     for e in &replay {
         st.note_event(e);
@@ -310,7 +317,15 @@ pub fn run(repo: Repo) -> Result<(), String> {
         cv: Condvar::new(),
         started: Instant::now(),
         next_conn: AtomicU64::new(1),
+        nodes: Mutex::new(nodes::load(&repo)),
+        nodes_cv: Condvar::new(),
     });
+    // A wrong [hub] section must not stop local work: it is reported in the chat.
+    let hub = match nodes::listen(&shared) {
+        Ok(Some(addr)) => Some(format!("listening for nodes on {addr}")),
+        Ok(None) => None,
+        Err(m) => Some(format!("nodes disabled: {m}")),
+    };
     {
         let mut st = State::lock(&shared);
         let pid = std::process::id();
@@ -319,7 +334,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
             e.body = json!({"text": format!("broker started (pid {pid})")});
         })
         .map_err(|e| e.to_string())?;
-        if let Some(text) = gitignore_warning {
+        for text in gitignore_warning.into_iter().chain(hub) {
             st.append(&shared, "system", SYSTEM, |e| {
                 e.room = Some(GENERAL.into());
                 e.body = json!({"text": text});
@@ -358,20 +373,49 @@ pub fn run(repo: Repo) -> Result<(), String> {
         };
         let conn_id = shared.next_conn.fetch_add(1, Ordering::Relaxed);
         let sh = Arc::clone(&shared);
-        std::thread::spawn(move || serve(sh, pipe, conn_id));
+        std::thread::spawn(move || serve(sh, pipe, conn_id, false));
     }
 }
 
-fn respond(pipe: &Conn, v: &Value) -> io::Result<()> {
-    let mut line = serde_json::to_vec(v).map_err(io::Error::other)?;
-    line.push(b'\n');
-    let mut w = pipe;
-    w.write_all(&line)
+/// The writing side of a client connection: the local endpoint or TCP from a node.
+trait Out: Send + 'static {
+    fn send(&self, data: &[u8]) -> io::Result<()>;
+    /// Before the process exits: make sure the client got what was written.
+    fn flush(&self) {}
 }
 
-fn serve(shared: Arc<Shared>, pipe: Conn, conn: u64) {
+impl Out for Conn {
+    fn send(&self, data: &[u8]) -> io::Result<()> {
+        let mut w: &Conn = self;
+        w.write_all(data)
+    }
+    fn flush(&self) {
+        sys::flush(self)
+    }
+}
+
+impl Out for std::net::TcpStream {
+    fn send(&self, data: &[u8]) -> io::Result<()> {
+        let mut w: &std::net::TcpStream = self;
+        w.write_all(data)
+    }
+}
+
+fn respond(pipe: &dyn Out, v: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(v).map_err(io::Error::other)?;
+    line.push(b'\n');
+    pipe.send(&line)
+}
+
+/// One connection. `remote`: TCP from a node, which must authenticate first and then may only
+/// use the node operations or say hello as a helper it runs.
+fn serve<S: Out>(shared: Arc<Shared>, pipe: S, conn: u64, remote: bool)
+where
+    for<'a> &'a S: io::Read,
+{
     let mut who: Option<Who> = None;
     let mut session_agent: Option<String> = None;
+    let mut node: Option<String> = None;
     let mut reader = BufReader::new(&pipe);
     loop {
         let line = match read_line_limited(&mut reader, MAX_FRAME) {
@@ -393,36 +437,52 @@ fn serve(shared: Arc<Shared>, pipe: Conn, conn: u64) {
             }
         };
         let op = req["op"].as_str().unwrap_or("");
-        let result = match (&who, op) {
-            (None, "hello") => admin::hello(&shared, &req, conn, &mut who, &mut session_agent),
-            (None, _) => Err(err("hello_required", "the first request must be hello")),
-            (Some(w), "say") => messages::say(&shared, w, &req),
-            (Some(w), "inbox") => messages::inbox(&shared, w, &req, Some(&pipe)),
-            (Some(_), "agents") => Ok(admin::agents(&shared)),
-            (Some(_), "status") => Ok(admin::status(&shared)),
-            (Some(w), "summary") => summary::handle(&shared, w, &req),
-            (Some(w), "role") => roles::handle(&shared, w, &req),
-            (Some(Who::User), "add") => admin::add(&shared, &req),
-            (Some(Who::User), "agent_auto") => admin::agent_auto(&shared, &req),
-            (Some(w), "task") => tasks::handle(&shared, w, &req),
-            (Some(w), "review") => merge::review(&shared, w, &req),
-            (Some(Who::User), "merge") => merge::handle(&shared, &req),
-            (Some(Who::User), "stop") => match admin::stop(&shared, &req, &pipe) {
+        // Raw bytes sent after the response line (node_fetch).
+        let mut extra = Vec::new();
+        let authed = node.clone();
+        let result = match (&who, op, authed.as_deref()) {
+            (None, "node_auth", None) if remote => nodes::auth(&shared, &req).map(|n| {
+                node = Some(n);
+                json!({})
+            }),
+            _ if remote && node.is_none() => Err(err("auth_required", "the first request must be node_auth")),
+            (None, "node_poll", Some(n)) => nodes::poll(&shared, n, &req),
+            (None, "node_fetch", Some(n)) => nodes::fetch(&shared, n, &req).map(|(v, data)| {
+                extra = data;
+                v
+            }),
+            (None, "node_upload", Some(n)) => nodes::upload(&shared, n, &req, &mut reader),
+            (None, "node_exit", Some(n)) => nodes::exit(&shared, n, &req),
+            (None, "hello", n) => admin::hello(&shared, &req, conn, n, &mut who, &mut session_agent),
+            (None, ..) => Err(err("hello_required", "the first request must be hello")),
+            (Some(w), "say", _) => messages::say(&shared, w, &req),
+            (Some(w), "inbox", _) => messages::inbox(&shared, w, &req, Some(&pipe)),
+            (Some(_), "agents", _) => Ok(admin::agents(&shared)),
+            (Some(_), "status", _) => Ok(admin::status(&shared)),
+            (Some(w), "summary", _) => summary::handle(&shared, w, &req),
+            (Some(w), "role", _) => roles::handle(&shared, w, &req),
+            (Some(Who::User), "add", _) => admin::add(&shared, &req),
+            (Some(Who::User), "agent_auto", _) => admin::agent_auto(&shared, &req),
+            (Some(w), "task", _) => tasks::handle(&shared, w, &req),
+            (Some(w), "review", _) => merge::review(&shared, w, &req),
+            (Some(Who::User), "merge", _) => merge::handle(&shared, &req),
+            (Some(Who::User), "node", _) => nodes::handle(&shared, &req),
+            (Some(Who::User), "stop", _) => match admin::stop(&shared, &req, &pipe) {
                 Ok(mut v) => {
                     if let Err(e) = summary::flush(&shared, true) {
                         eprintln!("summary write failed during shutdown: {e}");
                     }
                     v["ok"] = Value::Bool(true);
                     let _ = respond(&pipe, &v);
-                    sys::flush(&pipe);
+                    pipe.flush();
                     std::process::exit(0);
                 }
                 Err(e) => Err(e),
             },
-            (Some(Who::Agent(_)), "add" | "agent_auto" | "stop" | "merge") => {
+            (Some(Who::Agent(_)), "add" | "agent_auto" | "stop" | "merge" | "node", _) => {
                 Err(err("forbidden", format!("'{op}' is reserved to the user")))
             }
-            (Some(_), _) => Err(err("unknown_op", format!("unknown operation: '{op}'"))),
+            (Some(_), ..) => Err(err("unknown_op", format!("unknown operation: '{op}'"))),
         };
         let resp = match result {
             Ok(mut v) => {
@@ -431,7 +491,11 @@ fn serve(shared: Arc<Shared>, pipe: Conn, conn: u64) {
             }
             Err(e) => json!({"ok": false, "error": e.code, "message": e.message}),
         };
-        if respond(&pipe, &resp).is_err() {
+        if respond(&pipe, &resp).is_err() || pipe.send(&extra).is_err() {
+            break;
+        }
+        // A node that failed authentication gets no second try on this connection.
+        if remote && node.is_none() {
             break;
         }
     }

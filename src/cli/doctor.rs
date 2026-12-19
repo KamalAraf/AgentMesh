@@ -57,9 +57,12 @@ pub(super) fn run(a: &Args) -> Result<(), Fail> {
 }
 
 fn repo_checks(r: &Repo, checks: &mut Vec<Check>) {
-    let status = match Client::connect(r, &Ident::User) {
-        Ok(mut c) => c.call(json!({"op": "status"})).map(|s| (c, s)),
-        Err(e) => Err(e),
+    // A node clone has no broker: its endpoint is the relay to the hub.
+    let node = crate::node::load_config(r).ok();
+    let status = if node.is_some() {
+        Err(ClientError::Offline)
+    } else {
+        Client::connect(r, &Ident::User).and_then(|mut c| c.call(json!({"op": "status"})).map(|s| (c, s)))
     };
     let base = status.as_ref().ok().and_then(|(_, s)| s["base"].as_str().map(String::from));
     checks.push(match base.or_else(|| repo::current_branch(&r.root)) {
@@ -70,16 +73,31 @@ fn repo_checks(r: &Repo, checks: &mut Vec<Check>) {
         Ok(e) if !e.is_empty() => ok("user.email", e),
         _ => bad("user.email", "not configured", "git config --global user.email \"you@example.com\""),
     });
-    let mut active = None;
+    if let Some(cfg) = node {
+        checks.push(match crate::node::check(r, &cfg) {
+            Ok(d) => ok("node", d),
+            Err(e) => bad(
+                "node",
+                e,
+                "agentmesh node run (here); if the token was revoked: node add on the hub, then node join",
+            ),
+        });
+        return;
+    }
+    let (mut active, mut node_checks) = (None, vec![]);
     checks.push(match status {
         Ok((mut c, s)) => {
             active = c.call(json!({"op": "task", "action": "list"})).ok();
+            if let Ok(v) = c.call(json!({"op": "node", "action": "list"})) {
+                node_checks = nodes(&v);
+            }
             // shortcut: the broker's status has no version field, so only the pid is shown; add one there.
             ok("broker", format!("running (pid {})", s["pid"]))
         }
         Err(ClientError::Offline) => bad("broker", "not running", "agentmesh start --background"),
         Err(e) => bad("broker", e.to_string(), "agentmesh stop --force; agentmesh start --background"),
     });
+    checks.extend(node_checks);
     // `git check-ignore` exits 1 when the file is not ignored: repo::git turns that into Err.
     checks.push(match repo::git(&r.root, &["check-ignore", "-q", ".agentmesh/tokens.json"]) {
         Ok(_) => ok("tokens", ".agentmesh/tokens.json is ignored by git"),
@@ -100,6 +118,21 @@ fn repo_checks(r: &Repo, checks: &mut Vec<Check>) {
         }
     });
     checks.push(worktrees(r, active.as_ref()));
+}
+
+/// On a hub: one line per offline node (nothing when there are no nodes).
+fn nodes(v: &Value) -> Vec<Check> {
+    let all = v["nodes"].as_array().cloned().unwrap_or_default();
+    let offline: Vec<&str> = all.iter().filter(|n| n["online"] != true).filter_map(|n| n["node"].as_str()).collect();
+    match (all.len(), offline.is_empty()) {
+        (0, _) => vec![],
+        (n, true) => vec![ok("nodes", format!("{n} online"))],
+        (_, false) => vec![bad(
+            "nodes",
+            format!("offline: {}", offline.join(", ")),
+            "on each device: agentmesh node run (or node rm <name> if it is gone)",
+        )],
+    }
 }
 
 /// Folders under .agentmesh/worktrees whose task is merged, cancelled or unknown.

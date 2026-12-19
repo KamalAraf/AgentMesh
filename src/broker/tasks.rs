@@ -4,7 +4,7 @@
 //! under lock again check that the task has not changed and record the event. The task map
 //! changes only through `task` events, so replay and normal use cannot diverge.
 
-use super::{ApiError, Res, Shared, State, Who, err, io_err, roles, workers};
+use super::{ApiError, Res, Shared, State, Who, err, io_err, nodes, roles, workers};
 use crate::model::{SYSTEM, USER};
 use crate::task::{self, BLOCKED, CANCELLED, CLAIMED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: Str
         let mut t = before.clone();
         if t.state != OPEN {
             require_state(&t, LEASED, "spawn")?;
-            workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
             t.state = OPEN.into();
             t.assignee = None;
             t.reason = None;
@@ -244,8 +244,10 @@ fn with_base_behind(shared: &Shared, t: &Task, base: &str) -> Value {
 }
 
 /// Text for the assignee when the task becomes running: everything they need to know.
-fn assignment_text(shared: &Shared, t: &Task, agent: &str) -> String {
-    let path = task::worktree_path(&shared.repo, &t.id);
+fn assignment_text(shared: &Shared, st: &State, t: &Task, agent: &str) -> String {
+    // A helper placed on a node works in that device's clone.
+    let node_wt = st.placement.get(agent).and_then(|n| nodes::worktree_of(shared, n, &t.id).ok());
+    let path = node_wt.unwrap_or_else(|| task::worktree_path(&shared.repo, &t.id));
     let mut s = format!(
         "{id} is yours: {title}. Work only in the worktree {path} (branch {branch}) and only on: {paths}.",
         id = t.id,
@@ -402,7 +404,7 @@ fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mu
     t.branch = Some(wt.branch);
     t.fork_point = Some(wt.fork_point);
     t.reason = None;
-    let text = assignment_text(shared, &t, agent);
+    let text = assignment_text(shared, &st, &t, agent);
     // Signed by the broker (it prepares the worktree): the agent does not receive its own events.
     record(&mut st, shared, SYSTEM, "running", &t, vec![agent.to_string()], text)?;
     drop(st);
@@ -455,7 +457,7 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
         return Err(err("forbidden", format!("{} belongs to {assignee}, not to {a}", t.id)));
     }
     // A worker still alive stops writing in the worktree.
-    workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+    workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
     t.state = BLOCKED.into();
     t.reason = Some(reason.clone());
     // If the user blocks, the assignee must know.
@@ -466,7 +468,7 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
 
 fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let (before, base, assignee) = {
-        let st = State::lock(shared);
+        let mut st = State::lock(shared);
         if st.draining {
             return Err(err("draining", "shutdown in progress (stop --drain): no retries"));
         }
@@ -483,7 +485,7 @@ fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             ));
         }
         // The previous worker must not survive next to the new one.
-        workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+        workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
         let base = st.persisted.base.clone().unwrap_or_default();
         (t, base, assignee)
     };
@@ -535,7 +537,7 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
                 }
                 return Err(err("needs_confirmation", m));
             }
-            workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
             vec![assignee.clone()]
         }
     };
@@ -566,7 +568,7 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
         if t.is_terminal() {
             return Err(err("bad_state", format!("{} is already {}", t.id, t.state)));
         }
-        workers::terminate(&st, &t.id).map_err(|m| err("worker_alive", m))?;
+        workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
         let to: Vec<String> = t.assignee.iter().cloned().collect();
         t.state = CANCELLED.into();
         record(
