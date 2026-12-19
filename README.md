@@ -1,6 +1,6 @@
 # AgentMesh
 
-A single Windows executable (`AgentMesh.exe`) lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
+A single executable (`agentmesh` on Linux and macOS, `AgentMesh.exe` on Windows) lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
 
 - **Shared chat** between you and the agents, with rooms, mentions, and task threads.
 - **Tasks with leases and worktrees:** each task has its own `mesh/task-N` branch and folder; active tasks cannot modify the same files.
@@ -13,7 +13,7 @@ The broker is local and starts on demand: it uses a named pipe accessible only t
 
 ## Requirements and installation
 
-- Windows 10/11, Git ≥ 2.38 (requires `merge-tree --write-tree`).
+- Windows 10/11, Linux, or macOS. Git ≥ 2.38 (requires `merge-tree --write-tree`).
 - Stable Rust (edition 2024).
 
 Double-click `setup.cmd`, or run `.\setup.cmd` from a terminal (`.\setup.cmd claude` for one CLI). Without administrator privileges, it:
@@ -23,6 +23,18 @@ Double-click `setup.cmd`, or run `.\setup.cmd` from a terminal (`.\setup.cmd cla
 - installs plugins for Claude Code, Copilot CLI, and OpenCode, and the MCP config for Gemini CLI, Qwen Code, Codex, Cursor, Kiro and Factory Droid when they are installed.
 
 From a new terminal, `agentmesh` works in any folder. After updating the code, just run `setup.cmd` again.
+
+## Install on Linux, macOS and Raspberry Pi
+
+Requirements: Git ≥ 2.31, Rust via [rustup](https://rustup.rs), and a C linker (`build-essential` on Debian/Ubuntu/Raspberry Pi OS, Xcode command line tools on macOS).
+
+```sh
+git clone https://github.com/KamalAraf/AgentMesh.git
+cd AgentMesh
+./install.sh
+```
+
+Raspberry Pi: use a 64-bit OS and booting from a USB SSD is advised. Building takes several minutes; prebuilt binaries are in the CI artifacts (`aarch64-unknown-linux-gnu`).
 
 ## Quick start
 
