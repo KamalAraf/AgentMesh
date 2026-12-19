@@ -1,4 +1,4 @@
-# Aiutanti headless (task spawn) di questo repository.
+# Headless helpers (task spawn) for this repository.
 [providers.copilot]
 worker = ["copilot", "--no-color", "--allow-tool", "agentmesh", "--allow-tool", "write", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(cargo:*)"]
 timeout = "45m"

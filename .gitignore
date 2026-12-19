@@ -1,6 +1,10 @@
 # Build
 target/
 
+# npm package: release binaries (bin/<target>/) and packed tarballs
+bin/*/
+*.tgz
+
 # Editor and system
 .idea/
 .vscode/
@@ -24,12 +28,8 @@ Thumbs.db
 !.agentmesh/agentmesh.toml
 !.agentmesh/roles/
 
-# graphify: only the map is versioned (graph.json, GRAPH_REPORT.md, labels); the rest is cache or local state
-graphify-out/cache/
-graphify-out/manifest.json
-graphify-out/cost.json
-graphify-out/.graphify_python
-graphify-out/.graphify_root
+# graphify: local code map
+graphify-out/
 
 # Local working plan
 plan.md
