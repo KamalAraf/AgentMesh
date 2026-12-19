@@ -8,10 +8,101 @@ use crate::task::Task;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 const DEFAULT_TIMEOUT_S: u64 = 20 * 60;
+/// Tail of the worker output that is kept (the rest is in the provider log, if any).
+const OUTPUT_TAIL: usize = 64 * 1024;
+const LOG_TAIL_BYTES: u64 = 8192;
+
+/// How a worker run ended.
+pub struct RunResult {
+    pub finished: bool,
+    pub code: Option<i32>,
+    pub output: String,
+    /// The prompt could not be written (ignored when the worker still exited cleanly).
+    pub prompt_error: Option<String>,
+}
+
+/// Writes the prompt to stdin and then calls `written`, keeps the tail of stdout, waits up to
+/// `timeout`, then terminates the whole tree: no worker process stays alive writing to the worktree.
+pub fn run(
+    mut child: Child,
+    job: &Job,
+    prompt: String,
+    timeout: Duration,
+    written: impl FnOnce() + Send + 'static,
+) -> RunResult {
+    // In threads: a large prompt must not block reading stdout.
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
+            written();
+            Ok(())
+        })
+    });
+    let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
+    let finished = sys::wait_process(&mut child, timeout);
+    job.terminate();
+    let code = child.wait().ok().and_then(|s| s.code());
+    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    let write = writer
+        .map(|w| w.join().unwrap_or_else(|_| Err("prompt writer panicked".to_string())))
+        .unwrap_or_else(|| Err("worker stdin was unavailable".to_string()));
+    // A worker that exits cleanly may close stdin early (broken pipe): then its work stands.
+    let prompt_error = write.err().filter(|_| !(finished && code == Some(0)));
+    RunResult { finished, code, output, prompt_error }
+}
+
+/// Read all of stdout (so the worker never blocks on a full pipe) and keep its tail.
+fn read_tail(mut r: impl Read) -> String {
+    let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
+    while let Ok(n) = r.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 2 * OUTPUT_TAIL {
+            buf.drain(..buf.len() - OUTPUT_TAIL);
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+pub fn read_log_tail(path: &Path) -> io::Result<String> {
+    let mut log = File::open(path)?;
+    let len = log.metadata()?.len();
+    let start = len.saturating_sub(LOG_TAIL_BYTES);
+    log.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    log.take(LOG_TAIL_BYTES).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The last `max` bytes of the text, cut on a character boundary.
+pub fn tail_chars(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("[...] {}", &s[start..])
+}
+
+/// CLIs this machine can run as helpers: presets and `[providers.*]` whose program is found.
+pub fn installed_providers(repo: &Repo) -> Vec<String> {
+    let mut names: Vec<String> = PRESETS.iter().map(|(p, _)| p.to_string()).collect();
+    names.extend(load(repo).map(|c| c.providers.into_keys().collect::<Vec<_>>()).unwrap_or_default());
+    names.sort();
+    names.dedup();
+    names.retain(|p| available(repo, p).is_ok());
+    names
+}
 
 /// Flags that remove every permission check: never a default, flagged in `agents`.
 const ALLOW_ALL_FLAGS: &[&str] = &[
@@ -94,6 +185,24 @@ struct Config {
     /// How many events between asking an agent to update the summary (0: never).
     #[serde(default)]
     summary_every: Option<u32>,
+    /// Network listener for nodes (other devices that run helpers).
+    #[serde(default)]
+    hub: Option<HubConfig>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct HubConfig {
+    /// `ip:port`: loopback or a Tailscale address, unless `allow_insecure_network`.
+    pub listen: String,
+    /// Allow any address: traffic is not encrypted by AgentMesh (tokens would cross the network in clear).
+    #[serde(default)]
+    pub allow_insecure_network: bool,
+}
+
+/// The `[hub]` section, if the broker must listen for nodes.
+pub fn hub_config(repo: &Repo) -> Result<Option<HubConfig>, String> {
+    Ok(load(repo)?.hub)
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -297,6 +406,29 @@ pub fn spawn(argv: &[String], cwd: &Path, log: File, agent: &str) -> Result<(Chi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_keeps_the_end_on_a_char_boundary() {
+        assert_eq!(tail_chars("abc", 10), "abc");
+        assert_eq!(tail_chars("aàb", 2), "[...] b");
+        let kept = read_tail("x".repeat(3 * OUTPUT_TAIL).as_bytes()).len();
+        assert!((OUTPUT_TAIL..=2 * OUTPUT_TAIL).contains(&kept), "{kept}");
+    }
+
+    #[test]
+    fn log_tail_reads_only_the_last_8192_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "agentmesh-log-tail-{}-{}.log",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let contents = format!("{}tail", "x".repeat(20 * 1024));
+        std::fs::write(&path, &contents).unwrap();
+        let tail = read_log_tail(&path).unwrap();
+        assert_eq!(tail.len(), 8192);
+        assert_eq!(tail, contents[contents.len() - 8192..]);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[cfg(windows)]
     const COPILOT_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\n\

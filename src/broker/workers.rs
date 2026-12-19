@@ -1,28 +1,26 @@
 //! Managed workers: start when a task moves to running, supervision (stdin, stdout, timeout)
-//! and outcome; termination of the whole process tree through the Job Object.
+//! and outcome; termination of the whole process tree. A helper placed on a node runs there.
 
-use super::{ApiError, Res, Shared, State, Who, admin, err, messages, roles, tasks};
+use super::{ApiError, Res, Shared, State, Who, admin, err, messages, nodes, roles, tasks};
 use crate::model::MAX_TEXT;
-use crate::sys::{self, Job};
+use crate::sys::Job;
 use crate::task::{self, LEASED, OPEN, RUNNING, Task};
-use crate::worker::{self, AgentConfig};
+use crate::worker::{self, AgentConfig, tail_chars};
 use serde_json::{Value, json};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Tail of the worker output that is kept (the rest is in the provider log, if any).
-const OUTPUT_TAIL: usize = 64 * 1024;
-const LOG_TAIL_BYTES: u64 = 8192;
 /// Worker logs kept in .agentmesh/logs.
 const MAX_LOGS: usize = 100;
 
 pub(super) struct Worker {
-    job: Arc<Job>,
+    /// None: the worker runs on `node`.
+    job: Option<Arc<Job>>,
     pid: u32,
     pub(super) agent: String,
+    pub(super) node: Option<String>,
 }
 
 /// Worker config of the agent: its entry in agentmesh.toml or, for a helper created
@@ -46,11 +44,11 @@ fn config_for(shared: &Shared, agent: &str) -> Result<Option<AgentConfig>, Strin
 pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<String> {
     let launched = match config_for(shared, agent) {
         Ok(None) => return None,
-        Ok(Some(cfg)) => launch(shared, t, agent, &cfg).map(|pid| (pid, cfg.timeout_s())),
+        Ok(Some(cfg)) => launch(shared, t, agent, &cfg),
         Err(m) => Err(m),
     };
     match launched {
-        Ok((pid, timeout)) => Some(format!("worker of {agent} started (pid {pid}, timeout {timeout}s)")),
+        Ok(note) => Some(note),
         Err(m) => {
             let reason = format!("worker not started: {m}");
             tasks::block_by_system(shared, &t.id, agent, &reason);
@@ -59,8 +57,12 @@ pub(super) fn start(shared: &Arc<Shared>, t: &Task, agent: &str) -> Option<Strin
     }
 }
 
-fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Result<u32, String> {
-    let wt = task::worktree_path(&shared.repo, &t.id);
+fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Result<String, String> {
+    let node = State::lock(shared).placement.get(agent).cloned();
+    let wt = match &node {
+        Some(n) => nodes::worktree_of(shared, n, &t.id)?,
+        None => task::worktree_path(&shared.repo, &t.id),
+    };
     // Unread messages go into the prompt; they are acked once the prompt was written (supervise).
     let peek = messages::inbox(shared, &Who::Agent(agent.into()), &json!({"limit": 50, "peek": true}), None)
         .ok()
@@ -71,6 +73,10 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     let role_file = role.as_ref().map(|r| shared.repo.dir.join("roles").join(format!("{r}.md")));
     let role = role.as_deref().zip(role_file.as_deref());
     let prompt = worker::prompt(t, agent, role, &wt, &unread, &worker::deny_paths(&shared.repo));
+    if let Some(n) = node {
+        nodes::run_on(shared, &n, t, agent, cfg, prompt, ack)?;
+        return Ok(format!("worker of {agent} queued on node {n} (timeout {}s)", cfg.timeout_s()));
+    }
     let logs = shared.repo.dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     prune_logs(&logs, MAX_LOGS);
@@ -79,11 +85,17 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     let argv = worker::expand(&cfg.worker, &wt, &t.id, agent);
     let (child, job) = worker::spawn(&argv, &wt, log, agent)?;
     let (pid, job) = (child.id(), Arc::new(job));
-    State::lock(shared).workers.insert(t.id.clone(), Worker { job: Arc::clone(&job), pid, agent: agent.to_string() });
+    let w = Worker { job: Some(Arc::clone(&job)), pid, agent: agent.to_string(), node: None };
+    State::lock(shared).workers.insert(t.id.clone(), w);
     let sh = Arc::clone(shared);
     let (id, a, timeout) = (t.id.clone(), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
     std::thread::spawn(move || supervise(sh, id, a, child, job, (prompt, ack), timeout, log_path));
-    Ok(pid)
+    Ok(format!("worker of {agent} started (pid {pid}, timeout {}s)", cfg.timeout_s()))
+}
+
+/// The worker of a helper placed on `node`: it runs there, the hub only keeps the record.
+pub(super) fn remote(agent: &str, node: &str) -> Worker {
+    Worker { job: None, pid: 0, agent: agent.to_string(), node: Some(node.to_string()) }
 }
 
 /// Rotation: only the `keep` most recent logs are kept (the folder holds only worker logs).
@@ -104,64 +116,25 @@ fn prune_logs(dir: &std::path::Path, keep: usize) {
     }
 }
 
-/// Read all of stdout (so the worker never blocks on a full pipe) and keep its tail.
-fn read_tail(mut r: impl Read) -> String {
-    let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
-    while let Ok(n) = r.read(&mut chunk) {
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > 2 * OUTPUT_TAIL {
-            buf.drain(..buf.len() - OUTPUT_TAIL);
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-fn read_log_tail(path: &Path) -> io::Result<String> {
-    let mut log = std::fs::File::open(path)?;
-    let len = log.metadata()?.len();
-    let start = len.saturating_sub(LOG_TAIL_BYTES);
-    log.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::with_capacity((len - start) as usize);
-    log.take(LOG_TAIL_BYTES).read_to_end(&mut buf)?;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn supervise(
     shared: Arc<Shared>,
     id: String,
     agent: String,
-    mut child: Child,
+    child: Child,
     job: Arc<Job>,
     (prompt, ack): (String, Option<u64>),
     timeout: Duration,
     log: PathBuf,
 ) {
-    // In a thread: a large prompt must not block reading stdout. The messages in the prompt are
-    // acked as soon as it was written, so the running worker does not read them again.
-    let (sh, who) = (Arc::clone(&shared), Who::Agent(agent.clone()));
-    let prompt_writer = child.stdin.take().map(|mut stdin| {
-        std::thread::spawn(move || {
-            stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
-            if let Some(up_to) = ack {
-                let _ = messages::ack(&sh, &who, &json!({"up_to": up_to}));
-            }
-            Ok(())
-        })
-    });
     let pid = child.id();
-    let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
-    let finished = sys::wait_process(&mut child, timeout);
-    // Finished or timed out: no worker process stays alive writing to the worktree.
-    job.terminate();
-    let code = child.wait().ok().and_then(|s| s.code());
-    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-    let prompt_write = prompt_writer
-        .map(|writer| writer.join().unwrap_or_else(|_| Err("prompt writer panicked".to_string())))
-        .unwrap_or_else(|| Err("worker stdin was unavailable".to_string()));
+    // The messages in the prompt are acked once written, so the running worker does not read them again.
+    let (sh, who) = (Arc::clone(&shared), Who::Agent(agent.clone()));
+    let run = worker::run(child, &job, prompt, timeout, move || {
+        if let Some(up_to) = ack {
+            let _ = messages::ack(&sh, &who, &json!({"up_to": up_to}));
+        }
+    });
     {
         let mut st = State::lock(&shared);
         // A retry may have already registered a new worker for the same task.
@@ -169,34 +142,46 @@ fn supervise(
             st.workers.remove(&id);
         }
     }
-    // Ran out of limits or credits: the output or stderr (in the log) says so.
-    // A worker that exits cleanly may close stdin early (broken pipe): then its work stands.
-    let prompt_failed = prompt_write.err().filter(|_| !(finished && code == Some(0)));
-    let limited = prompt_failed.is_none() && (!finished || code != Some(0)) && {
-        let log_text = read_log_tail(&log).unwrap_or_default();
-        worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&log_text)
-    };
-    let outcome = if let Some(reason) = prompt_failed {
-        Err(format!("failed to write worker prompt: {reason}; log: {}", log.display()))
+    let log_text = || worker::read_log_tail(&log).unwrap_or_default();
+    conclude(&shared, &id, &agent, run, log_text, &format!("log: {}", log.display()), timeout.as_secs());
+}
+
+/// Outcome of a finished worker run (local or on a node): review, blocked with the reason, or
+/// failover when it ran out of limits or credits (the output or the log tail says so).
+pub(super) fn conclude(
+    shared: &Arc<Shared>,
+    id: &str,
+    agent: &str,
+    run: worker::RunResult,
+    log_text: impl FnOnce() -> String,
+    log: &str,
+    timeout_s: u64,
+) {
+    let worker::RunResult { finished, code, output, prompt_error } = run;
+    let limited = prompt_error.is_none()
+        && (!finished || code != Some(0))
+        && (worker::looks_like_limit(&tail_chars(&output, 8192)) || worker::looks_like_limit(&log_text()));
+    let outcome = if let Some(reason) = prompt_error {
+        Err(format!("failed to write worker prompt: {reason}; {log}"))
     } else if limited {
-        Err(format!("usage limit or credits exhausted; log: {}", log.display()))
+        Err(format!("usage limit or credits exhausted; {log}"))
     } else if !finished {
-        Err(format!("worker stopped after the {}s timeout; log: {}", timeout.as_secs(), log.display()))
+        Err(format!("worker stopped after the {timeout_s}s timeout; {log}"))
     } else if code != Some(0) {
         let code = code.map_or("unknown".to_string(), |c| c.to_string());
-        Err(format!("worker exited with code {code}; log: {}", log.display()))
+        Err(format!("worker exited with code {code}; {log}"))
     } else {
         Ok(())
     };
-    finish(&shared, &id, &agent, output.trim(), outcome);
+    finish(shared, id, agent, output.trim(), outcome);
     if limited {
-        failover(&shared, &id, &agent);
+        failover(shared, id, agent);
     }
 }
 
 /// Publish the output in the task thread and move the task to review (with the same checks as
 /// `task done`) or to blocked with the reason.
-fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Result<(), String>) {
+pub(super) fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Result<(), String>) {
     let still_running = {
         let mut st = State::lock(shared);
         if !output.is_empty() {
@@ -221,18 +206,6 @@ fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Re
     if let Err(reason) = result {
         tasks::block_by_system(shared, id, agent, &reason);
     }
-}
-
-/// The last `max` bytes of the text, cut on a character boundary.
-fn tail_chars(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut start = s.len() - max;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    format!("[...] {}", &s[start..])
 }
 
 /// `task spawn`: hand the task to a new headless agent (helper or replacement) of the chosen
@@ -289,9 +262,24 @@ fn tasks_require_leased(t: &Task) -> Result<(), ApiError> {
     }
 }
 
-/// Create a helper of the `provider` CLI and hand it the task.
-fn hand_to_helper(shared: &Arc<Shared>, t: &Task, provider: &str, why: &str, note: &str) -> Res {
-    worker::available(&shared.repo, provider).map_err(|m| err("no_worker", m))?;
+/// Create a helper of the `provider` CLI and hand it the task. `cli@node` runs it on that node,
+/// `cli@auto` on the least busy machine that has the CLI (this one included).
+fn hand_to_helper(shared: &Arc<Shared>, t: &Task, to: &str, why: &str, note: &str) -> Res {
+    let (provider, node) = match to.split_once('@') {
+        Some((p, "auto")) => (p, nodes::choose(shared, p)?),
+        Some((p, n)) => (p, Some(n.to_string())),
+        None => (to, None),
+    };
+    match &node {
+        Some(n) => {
+            nodes::online(shared, n).map_err(|m| err("node_offline", m))?;
+            worker::provider_config(&shared.repo, provider).map_err(|m| err("no_worker", m))?;
+            if !nodes::has_cli(shared, n, provider) {
+                return Err(err("no_worker", format!("node '{n}' does not have '{provider}' installed")));
+            }
+        }
+        None => drop(worker::available(&shared.repo, provider).map_err(|m| err("no_worker", m))?),
+    }
     let helper = {
         let mut st = State::lock(shared);
         if st.draining {
@@ -299,6 +287,9 @@ fn hand_to_helper(shared: &Arc<Shared>, t: &Task, provider: &str, why: &str, not
         }
         let (id, _, _) = admin::auto_id(&mut st, shared, provider)?;
         st.spawned.insert(id.clone());
+        if let Some(n) = node {
+            st.placement.insert(id.clone(), n);
+        }
         // The helper is created with the task's role: the claim requires it and the prompt cites its rules.
         if let Some(r) = t.role.as_deref().filter(|r| roles::exists(shared, r)) {
             roles::record(&mut st, shared, crate::model::SYSTEM, &id, Some(r))?;
@@ -393,18 +384,27 @@ pub(super) fn auto_claim(shared: &Arc<Shared>) {
     });
 }
 
-/// Terminate the task's worker tree (if any) and check that the job is empty.
-pub(super) fn terminate(st: &State, id: &str) -> Result<(), String> {
+/// Terminate the task's worker tree (if any) and check that the job is empty. A worker on a node
+/// gets a kill order; its record goes, so its later report is ignored.
+pub(super) fn terminate(shared: &Shared, st: &mut State, id: &str) -> Result<(), String> {
     let Some(w) = st.workers.get(id) else { return Ok(()) };
-    w.job.terminate();
+    let Some(job) = w.job.clone() else {
+        // shortcut: termination on the node is not confirmed; the node kills the tree when it polls.
+        if let Some(n) = &w.node {
+            nodes::queue(shared, n, json!({"kind": "kill", "task": id}));
+        }
+        st.workers.remove(id);
+        return Ok(());
+    };
+    job.terminate();
     for _ in 0..20 {
-        match w.job.active_processes() {
+        match job.active_processes() {
             Ok(0) => return Ok(()),
             Ok(_) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(format!("could not check whether the worker of {id} terminated: {e}")),
         }
     }
-    match w.job.active_processes() {
+    match job.active_processes() {
         Ok(n) => Err(format!("the worker of {id} still has {n} live processes")),
         Err(e) => Err(format!("could not check whether the worker of {id} terminated: {e}")),
     }
@@ -439,28 +439,5 @@ mod tests {
         left.sort();
         assert_eq!(left, ["task-3.log", "task-4.log"], "2 old + the new one coming = 3");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tail_keeps_the_end_on_a_char_boundary() {
-        assert_eq!(tail_chars("abc", 10), "abc");
-        assert_eq!(tail_chars("aàb", 2), "[...] b");
-        let kept = read_tail("x".repeat(3 * OUTPUT_TAIL).as_bytes()).len();
-        assert!((OUTPUT_TAIL..=2 * OUTPUT_TAIL).contains(&kept), "{kept}");
-    }
-
-    #[test]
-    fn log_tail_reads_only_the_last_8192_bytes() {
-        let path = std::env::temp_dir().join(format!(
-            "agentmesh-log-tail-{}-{}.log",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        let contents = format!("{}tail", "x".repeat(20 * 1024));
-        std::fs::write(&path, &contents).unwrap();
-        let tail = read_log_tail(&path).unwrap();
-        assert_eq!(tail.len(), 8192);
-        assert_eq!(tail, contents[contents.len() - 8192..]);
-        std::fs::remove_file(path).unwrap();
     }
 }

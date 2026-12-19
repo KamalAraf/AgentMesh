@@ -120,7 +120,7 @@ pub fn check_tokens_ignored(repo: &Repo) -> Result<Option<String>, String> {
         .to_string())
 }
 
-fn ignored_by_git(repo: &Repo, path: &str) -> bool {
+pub fn ignored_by_git(repo: &Repo, path: &str) -> bool {
     Command::new("git").args(["check-ignore", "-q", path]).current_dir(&repo.root).status().is_ok_and(|s| s.success())
 }
 

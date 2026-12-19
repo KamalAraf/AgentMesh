@@ -1,9 +1,9 @@
 //! Management operations: identification, agents, status, registration and shutdown.
 
-use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, workers, write_atomic};
-use crate::sys::Conn;
+use super::{
+    ApiError, KEEPALIVE, Out, Res, Session, Shared, State, Who, err, io_err, nodes, tasks, workers, write_atomic,
+};
 use crate::task::Task;
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 /// Maximum wait of `stop --drain` if not given.
@@ -18,10 +18,17 @@ pub(super) fn hello(
     shared: &Shared,
     req: &Value,
     conn: u64,
+    node: Option<&str>,
     who: &mut Option<Who>,
     session_agent: &mut Option<String>,
 ) -> Res {
     let mut st = State::lock(shared);
+    // A node acts only as the helpers it runs, never as the user.
+    if let Some(n) = node
+        && !req["agent"].as_str().is_some_and(|a| nodes::runs_agent(&st, n, a))
+    {
+        return Err(err("forbidden", format!("node '{n}' may only connect as the helpers it runs")));
+    }
     let ident = match req["agent"].as_str() {
         None => Who::User,
         Some(agent) => {
@@ -200,7 +207,7 @@ pub(super) fn provider_of(st: &State, agent: &str) -> Option<String> {
 /// Shutdown. With running tasks: without options it refuses, `force` blocks them (worktree and
 /// lease untouched), `drain` waits for them to leave running; if the timeout expires or the client
 /// disappears (Ctrl+C) the drain is cancelled and the broker stays operational.
-pub(super) fn stop(shared: &Shared, req: &Value, pipe: &Conn) -> Res {
+pub(super) fn stop(shared: &Shared, req: &Value, pipe: &dyn Out) -> Res {
     let (drain, force) = (req["drain"] == Value::Bool(true), req["force"] == Value::Bool(true));
     if drain && force {
         return Err(err("bad_request", "use --drain or --force, not both"));
@@ -248,7 +255,7 @@ fn describe(tasks: &[Task]) -> String {
 
 /// Wait until no task is running. Every event wakes the Condvar; the keepalive detects
 /// a client that is gone. On timeout or abandonment the drain is cancelled.
-fn wait_drained(shared: &Shared, pipe: &Conn, deadline: Instant) -> Result<(), ApiError> {
+fn wait_drained(shared: &Shared, pipe: &dyn Out, deadline: Instant) -> Result<(), ApiError> {
     let mut st = State::lock(shared);
     loop {
         let running = tasks::running(&st);
@@ -263,13 +270,7 @@ fn wait_drained(shared: &Shared, pipe: &Conn, deadline: Instant) -> Result<(), A
             st = g;
             if t.timed_out() {
                 drop(st);
-                let mut w = pipe;
-                let gone = w
-                    .write_all(
-                        b"
-",
-                    )
-                    .is_err();
+                let gone = pipe.send(b"\n").is_err();
                 st = State::lock(shared);
                 gone.then(|| "drain cancelled by the user".to_string())
             } else {
