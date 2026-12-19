@@ -161,4 +161,4 @@ Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid u
 - Agents cannot add agents, stop the broker, or merge.
 - `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 
-The complete project plan and design decisions are in [plan.md](plan.md).
+The complete project plan and design decisions are in [docs/design.md](docs/design.md).
