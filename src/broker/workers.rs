@@ -3,8 +3,8 @@
 
 use super::{ApiError, Res, Shared, State, Who, admin, err, messages, roles, tasks};
 use crate::model::MAX_TEXT;
+use crate::sys::{self, Job};
 use crate::task::{self, LEASED, OPEN, RUNNING, Task};
-use crate::win::{self, Job};
 use crate::worker::{self, AgentConfig};
 use serde_json::{Value, json};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -154,7 +154,7 @@ fn supervise(
     });
     let pid = child.id();
     let reader = child.stdout.take().map(|out| std::thread::spawn(move || read_tail(out)));
-    let finished = win::wait_process(&child, timeout);
+    let finished = sys::wait_process(&mut child, timeout);
     // Finished or timed out: no worker process stays alive writing to the worktree.
     job.terminate();
     let code = child.wait().ok().and_then(|s| s.code());

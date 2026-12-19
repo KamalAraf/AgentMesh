@@ -282,6 +282,16 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Days since 1970-01-01 of a civil date (inverse of `civil_from_days`).
+#[cfg(any(unix, test))]
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` -> (year, month, day, hour, minutes, seconds)
 pub fn parse_rfc3339(ts: &str) -> Option<(u16, u16, u16, u16, u16, u16)> {
     let b = ts.as_bytes();
@@ -493,5 +503,13 @@ mod tests {
     fn msg_id_roundtrip() {
         assert_eq!(parse_msg_id(&msg_id(42)), Some(42));
         assert_eq!(parse_msg_id("task-1"), None);
+    }
+
+    #[test]
+    fn civil_days_roundtrip() {
+        for days in [-1, 0, 59, 60, 11_016, 20_796, 29_220] {
+            let (y, m, d) = civil_from_days(days);
+            assert_eq!(days_from_civil(y, i64::from(m), i64::from(d)), days);
+        }
     }
 }

@@ -35,7 +35,7 @@ impl BridgeFile {
         let dir = repo.dir.join("run");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join(format!("bridge-{pid}.json"));
-        let data = json!({"agent": agent, "pid": pid, "ancestors": crate::win::ancestors(pid, ANCESTOR_DEPTH)});
+        let data = json!({"agent": agent, "pid": pid, "ancestors": crate::sys::ancestors(pid, ANCESTOR_DEPTH)});
         std::fs::write(&path, data.to_string()).ok()?;
         Some(BridgeFile(path))
     }
@@ -56,7 +56,7 @@ pub fn of_session(repo: &Repo) -> Option<String> {
         let Ok(v) = std::fs::read_to_string(entry.path()).map(|s| serde_json::from_str::<Value>(&s)) else { continue };
         let Ok(v) = v else { continue };
         let (Some(agent), Some(pid)) = (v["agent"].as_str(), v["pid"].as_u64()) else { continue };
-        if !crate::win::process_alive(pid as u32) {
+        if !crate::sys::process_alive(pid as u32) {
             let _ = std::fs::remove_file(entry.path());
             continue;
         }
@@ -64,7 +64,7 @@ pub fn of_session(repo: &Repo) -> Option<String> {
             owners.entry(a as u32).or_default().insert(agent.to_string());
         }
     }
-    crate::win::ancestors(std::process::id(), ANCESTOR_DEPTH)
+    crate::sys::ancestors(std::process::id(), ANCESTOR_DEPTH)
         .into_iter()
         .find_map(|p| owners.get(&p).filter(|ids| ids.len() == 1).and_then(|ids| ids.iter().next().cloned()))
 }

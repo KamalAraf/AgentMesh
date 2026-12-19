@@ -73,7 +73,7 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
     let home = home()?;
     let bin = data_dir()?.join("bin");
     let exe = install_exe(&bin)?;
-    match crate::win::add_to_user_path(&bin.display().to_string()) {
+    match crate::sys::add_to_user_path(&bin.display().to_string()) {
         Ok(true) => println!("PATH: added {} (applies to terminals opened from now on)", bin.display()),
         Ok(false) => println!("PATH: {} is already there", bin.display()),
         Err(e) => println!("PATH: not updated ({e}); add {} manually", bin.display()),
@@ -138,13 +138,11 @@ fn config_root(target: &str) -> Option<&'static str> {
 }
 
 fn home() -> Result<PathBuf, String> {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or_else(|| "USERPROFILE variable missing".into())
+    crate::sys::home().ok_or_else(|| "home folder variable missing".into())
 }
 
 fn data_dir() -> Result<PathBuf, String> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("AgentMesh"))
-        .ok_or_else(|| "LOCALAPPDATA variable missing".to_string())
+    crate::sys::data_dir().ok_or_else(|| "data folder variable missing".into())
 }
 
 /// Stable copy of the executable for the plugins: a build can overwrite target/ even while
@@ -155,7 +153,8 @@ fn install_exe(bin: &Path) -> Result<PathBuf, String> {
 }
 
 fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
-    let dst = bin.join("agentmesh.exe");
+    let name = crate::sys::exe_name("agentmesh");
+    let dst = bin.join(&name);
     if src == dst {
         return Ok(dst);
     }
@@ -175,7 +174,7 @@ fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
         }
     }
 
-    let new = bin.join("agentmesh.exe.new");
+    let new = bin.join(format!("{name}.new"));
     if let Err(e) = std::fs::copy(src, &new) {
         let _ = std::fs::remove_file(&new);
         return Err(format!("copy to {}: {e}", new.display()));
@@ -184,7 +183,7 @@ fn install_exe_from(src: &Path, bin: &Path) -> Result<PathBuf, String> {
     let old = if dst.exists() {
         let stamp =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let old = bin.join(format!("agentmesh.old-{stamp}.exe"));
+        let old = bin.join(crate::sys::exe_name(&format!("agentmesh.old-{stamp}")));
         if let Err(e) = std::fs::rename(&dst, &old) {
             let _ = std::fs::remove_file(&new);
             return Err(format!("{}: {e}", dst.display()));
@@ -233,16 +232,11 @@ fn write_json(path: &Path, v: &Value) -> Result<(), String> {
 
 /// Run the CLI (even behind an npm shim) without windows and return its output.
 fn run_cli(program: &str, args: &[&str]) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let (prog, prefix) = crate::worker::resolve_program(program)?;
-    let out = Command::new(&prog)
-        .args(&prefix)
-        .args(args)
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
+    let mut cmd = Command::new(&prog);
+    cmd.args(&prefix).args(args).stdin(Stdio::null());
+    crate::sys::hide_window(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("{program}: {e}"))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if out.status.success() { Ok(text) } else { Err(format!("`{program} {}` failed: {}", args.join(" "), text.trim())) }
 }
@@ -417,7 +411,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
         let bin = temp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let dst = bin.join("agentmesh.exe");
+        let dst = bin.join(crate::sys::exe_name("agentmesh"));
         let src = temp.join("source.exe");
         let src_contents = b"current executable";
         std::fs::write(&src, src_contents).unwrap();

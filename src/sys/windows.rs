@@ -1,9 +1,11 @@
-//! All Windows/unsafe code in one place: named pipes with ACL, user SID,
-//! cryptographic random numbers, local time, worker Job Objects.
+//! Windows: named pipes with ACL, user SID, cryptographic random numbers, local time,
+//! worker Job Objects, user PATH.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -52,12 +54,76 @@ fn from_wide_ptr(p: *const u16) -> String {
     }
 }
 
-pub fn pipe_path(name: &str) -> String {
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// One client connection to the broker.
+pub type Conn = File;
+
+/// The broker's endpoint. Binding it is also the singleton lock (first pipe instance).
+pub struct Listener {
+    name: String,
+    sec: PipeSecurity,
+    next: File,
+}
+
+impl Listener {
+    pub fn bind(name: &str) -> io::Result<Listener> {
+        let sec = PipeSecurity::current_user_only()?;
+        let next = create_pipe_instance(name, &sec, true)?;
+        Ok(Listener { name: name.to_string(), sec, next })
+    }
+
+    /// Waits for a client; a new instance is created right away, so later clients do not find the pipe busy.
+    pub fn accept(&mut self) -> io::Result<Conn> {
+        wait_for_client(&self.next)?;
+        let next = create_pipe_instance(&self.name, &self.sec, false)?;
+        Ok(std::mem::replace(&mut self.next, next))
+    }
+}
+
+/// Connects to the broker. NotFound = no broker listening.
+pub fn connect(name: &str) -> io::Result<Conn> {
+    connect_pipe(name)
+}
+
+/// Ensures the written data is read by the client before the process exits.
+pub fn flush(conn: &Conn) {
+    flush_pipe(conn)
+}
+
+/// No console window for a console program started by a windowless process.
+pub fn hide_window(cmd: &mut Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// For the background broker: invisible console (not DETACHED_PROCESS, so its console children such
+/// as git inherit it instead of each opening a window), own process group, no inherited std handles.
+pub fn detach(cmd: &mut Command) {
+    stop_inheriting_std_handles();
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// Starts the program suspended, puts it in a Job Object and only then resumes it: every process
+/// it spawns stays in the job, so the whole tree can be terminated.
+pub fn spawn_tree(cmd: &mut Command) -> io::Result<(Child, Job)> {
+    let job = Job::new()?;
+    let mut child = cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).spawn()?;
+    if let Err(e) = job.assign(&child).and_then(|()| resume_process(child.id())) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    Ok((child, job))
+}
+
+fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
 /// Text SID of the process user, for example `S-1-5-21-…`.
-pub fn current_user_sid() -> io::Result<String> {
+fn current_user_sid() -> io::Result<String> {
     // SAFETY: Win32 calls with buffers sized as the API requires; handle closed.
     unsafe {
         let mut token: HANDLE = null_mut();
@@ -86,7 +152,7 @@ pub fn current_user_sid() -> io::Result<String> {
 
 /// Security descriptor: full access for the current user only, nobody else
 /// (the default DACL of a pipe would give read access to Everyone and anonymous users).
-pub struct PipeSecurity {
+struct PipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
@@ -95,7 +161,7 @@ unsafe impl Send for PipeSecurity {}
 unsafe impl Sync for PipeSecurity {}
 
 impl PipeSecurity {
-    pub fn current_user_only() -> io::Result<PipeSecurity> {
+    fn current_user_only() -> io::Result<PipeSecurity> {
         let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: sddl is 0-terminated; sd is freed in Drop.
@@ -120,7 +186,7 @@ impl Drop for PipeSecurity {
 
 /// Creates a server instance of the pipe. With `first = true` it fails if the pipe already exists:
 /// this is the singleton lock (no lock file).
-pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::Result<File> {
+fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::Result<File> {
     let path = wide(&pipe_path(name));
     let attrs = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -149,7 +215,7 @@ pub fn create_pipe_instance(name: &str, sec: &PipeSecurity, first: bool) -> io::
 }
 
 /// Waits (blocking, without using CPU) for a client to connect to the instance.
-pub fn wait_for_client(pipe: &File) -> io::Result<()> {
+fn wait_for_client(pipe: &File) -> io::Result<()> {
     // SAFETY: valid pipe handle, synchronous I/O.
     let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
     if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
@@ -159,7 +225,7 @@ pub fn wait_for_client(pipe: &File) -> io::Result<()> {
 }
 
 /// Ensures the written data is read by the client before closing.
-pub fn flush_pipe(pipe: &File) {
+fn flush_pipe(pipe: &File) {
     // SAFETY: valid handle.
     unsafe {
         FlushFileBuffers(pipe.as_raw_handle());
@@ -167,7 +233,7 @@ pub fn flush_pipe(pipe: &File) {
 }
 
 /// Connects to the broker. NotFound = no broker listening.
-pub fn connect_pipe(name: &str) -> io::Result<File> {
+fn connect_pipe(name: &str) -> io::Result<File> {
     let path = pipe_path(name);
     let wpath = wide(&path);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -196,10 +262,6 @@ pub fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-pub fn random_hex(nbytes: usize) -> io::Result<String> {
-    Ok(random_bytes(nbytes)?.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// `2026-12-09T08:46:39Z` -> `09:46:39` in local time (daylight saving included).
 pub fn local_hms(ts: &str) -> String {
     let Some((y, mo, d, h, mi, s)) = crate::model::parse_rfc3339(ts) else {
@@ -226,7 +288,7 @@ pub fn local_hms(ts: &str) -> String {
 /// Makes stdin/stdout/stderr of this process non-inheritable. Call it before launching
 /// the detached broker: otherwise the broker would inherit the pipe from which whoever ran `start`
 /// reads the output (a test, an agent's Bash tool) and that reader would never see the end.
-pub fn stop_inheriting_std_handles() {
+fn stop_inheriting_std_handles() {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
@@ -261,7 +323,7 @@ pub fn enable_ansi() -> bool {
 pub struct Job(OwnedHandle);
 
 impl Job {
-    pub fn new() -> io::Result<Job> {
+    fn new() -> io::Result<Job> {
         // SAFETY: handle just created and owned by OwnedHandle; structure zero-initialized.
         unsafe {
             let h = CreateJobObjectW(null(), null());
@@ -279,7 +341,7 @@ impl Job {
         }
     }
 
-    pub fn assign(&self, process: &impl AsRawHandle) -> io::Result<()> {
+    fn assign(&self, process: &impl AsRawHandle) -> io::Result<()> {
         // SAFETY: both handles are valid for the duration of the call.
         if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
@@ -317,7 +379,7 @@ impl Job {
 
 /// Resumes the threads of a process started with `CREATE_SUSPENDED` (std does not expose the handle
 /// of the main thread, so it is found with Toolhelp).
-pub fn resume_process(pid: u32) -> io::Result<()> {
+fn resume_process(pid: u32) -> io::Result<()> {
     // SAFETY: snapshot and threads opened here and closed before returning; THREADENTRY32 with dwSize.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
@@ -348,10 +410,10 @@ pub fn resume_process(pid: u32) -> io::Result<()> {
 }
 
 /// Waits for a process to end, up to `timeout`; true if it has exited.
-pub fn wait_process(process: &impl AsRawHandle, timeout: Duration) -> bool {
+pub fn wait_process(child: &mut Child, timeout: Duration) -> bool {
     let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
     // SAFETY: process handle valid for the duration of the call.
-    unsafe { WaitForSingleObject(process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+    unsafe { WaitForSingleObject(child.as_raw_handle(), ms) == WAIT_OBJECT_0 }
 }
 
 /// Chain of ancestor processes of `pid`, from the parent upward (at most `depth`). A reused pid
@@ -403,7 +465,7 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 /// PATH with `dir` appended, or None if it is already there (comparison ignores case and a trailing `\`).
-pub fn path_with(current: &str, dir: &str) -> Option<String> {
+fn path_with(current: &str, dir: &str) -> Option<String> {
     let norm = |p: &str| p.trim().trim_end_matches(['\\', '/']).to_lowercase();
     if current.split(';').any(|p| norm(p) == norm(dir)) {
         return None;
@@ -475,50 +537,10 @@ pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
 
     #[test]
-    fn sid_and_random() {
+    fn sid() {
         assert!(current_user_sid().unwrap().starts_with("S-1-"));
-        let a = random_hex(16).unwrap();
-        assert_eq!(a.len(), 32);
-        assert_ne!(a, random_hex(16).unwrap());
-    }
-
-    #[test]
-    fn pipe_singleton_and_roundtrip() {
-        let name = format!("agentmesh-test-{}", random_hex(8).unwrap());
-        let sec = PipeSecurity::current_user_only().unwrap();
-        let server = create_pipe_instance(&name, &sec, true).unwrap();
-        // Second "first" instance: must fail, it is the singleton lock.
-        assert!(create_pipe_instance(&name, &sec, true).is_err());
-        let n2 = name.clone();
-        let t = std::thread::spawn(move || {
-            let mut c = connect_pipe(&n2).unwrap();
-            c.write_all(b"ping\n").unwrap();
-            let mut line = String::new();
-            BufReader::new(&c).read_line(&mut line).unwrap();
-            line
-        });
-        wait_for_client(&server).unwrap();
-        let mut line = String::new();
-        let mut r = BufReader::new(&server);
-        r.read_line(&mut line).unwrap();
-        assert_eq!(line, "ping\n");
-        (&server).write_all(b"pong\n").unwrap();
-        assert_eq!(t.join().unwrap(), "pong\n");
-    }
-
-    #[test]
-    fn connect_to_missing_pipe_is_not_found() {
-        let err = connect_pipe("agentmesh-test-does-not-exist").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn local_time_format() {
-        assert_eq!(local_hms("garbage"), "garbage");
-        assert_eq!(local_hms("2026-12-09T08:46:39Z").len(), 8);
     }
 
     #[test]

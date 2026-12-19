@@ -2,7 +2,7 @@
 
 use crate::client::{Client, ClientError, Ident};
 use crate::repo::Repo;
-use crate::win;
+use crate::sys;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead};
@@ -42,7 +42,7 @@ pub fn clean(s: &str) -> String {
 
 /// One readable line for an event; None for events that are not shown.
 pub fn render(e: &Value, style: &Style) -> Option<String> {
-    let time = win::local_hms(e["ts"].as_str().unwrap_or(""));
+    let time = sys::local_hms(e["ts"].as_str().unwrap_or(""));
     let room = e["room"].as_str().map(|r| format!("#{r} ")).unwrap_or_default();
     let from = e["from"].as_str().unwrap_or("?");
     let text = &clean(e["body"]["text"].as_str().unwrap_or(""));
@@ -238,7 +238,7 @@ const HELP: &str = "Type and press Enter to post in #general; @agent-id to menti
   /quit          exit (the broker keeps running)";
 
 pub fn run(repo: &Repo) -> Result<(), String> {
-    let style = Style { color: win::enable_ansi() };
+    let style = Style { color: sys::enable_ansi() };
     let mut send = Client::connect(repo, &Ident::User).map_err(|e| e.to_string())?;
     let mut recv = Client::connect(repo, &Ident::User).map_err(|e| e.to_string())?;
     let last = send.hello["last_seq"].as_u64().unwrap_or(0);

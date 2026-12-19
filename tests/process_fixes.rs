@@ -2,9 +2,8 @@
 
 mod common;
 
-use common::{TestRepo, commit_file};
+use common::{TestRepo, commit_file, pid_alive};
 use serde_json::Value;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn setup(name: &str, toml: &str) -> TestRepo {
@@ -38,11 +37,6 @@ fn worker_pid(claim: &Value) -> String {
     warning.split("pid ").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().to_string()
 }
 
-fn pid_alive(pid: &str) -> bool {
-    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).contains(pid)
-}
-
 fn wait_for_child_pid(path: &std::path::Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -59,19 +53,23 @@ fn wait_for_child_pid(path: &std::path::Path) -> String {
 
 #[test]
 fn timeout_and_cancel_kill_worker_job_descendants() {
+    // A worker that starts a long-lived child, writes its pid and keeps running.
+    let (worker, file, script) = if cfg!(windows) {
+        (
+            r#"["powershell", "-NoProfile", "-File", "child.ps1"]"#,
+            "child.ps1",
+            "$child = Start-Process ping -NoNewWindow -ArgumentList @('-n','60','127.0.0.1') -PassThru\n\
+             Set-Content -Path child-pid.txt -Value $child.Id\n\
+             Start-Sleep -Seconds 60\n",
+        )
+    } else {
+        (r#"["sh", "child.sh"]"#, "child.sh", "sleep 60 &\necho $! > child-pid.txt\nsleep 60\n")
+    };
     let r = setup(
         "job-tree",
-        "[agents.slow-1]\nworker = [\"powershell\", \"-NoProfile\", \"-File\", \"child.ps1\"]\ntimeout = \"15s\"\n\n\
-[agents.slow-2]\nworker = [\"powershell\", \"-NoProfile\", \"-File\", \"child.ps1\"]\n",
+        &format!("[agents.slow-1]\nworker = {worker}\ntimeout = \"15s\"\n\n[agents.slow-2]\nworker = {worker}\n"),
     );
-    commit_file(
-        &r.dir,
-        "child.ps1",
-        "$child = Start-Process ping -NoNewWindow -ArgumentList @('-n','60','127.0.0.1') -PassThru\n\
-         Set-Content -Path child-pid.txt -Value $child.Id\n\
-         Start-Sleep -Seconds 60\n",
-        "add persistent child worker",
-    );
+    commit_file(&r.dir, file, script, "add persistent child worker");
     r.ok(&["add", "slow-1", "--provider", "x"]);
     r.ok(&["add", "slow-2", "--provider", "x"]);
     r.ok(&["task", "new", "Timeout", "--paths", "src"]);

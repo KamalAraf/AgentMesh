@@ -137,15 +137,11 @@ fn worktrees(r: &Repo, tasks: Option<&Value>) -> Check {
     )
 }
 
-fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("AgentMesh"))
-}
-
 /// The copy that `setup` installs for the plugins must be this version.
 fn installed_exe() -> Check {
     let fix = "agentmesh setup all";
-    let Some(exe) = data_dir().map(|d| d.join("bin").join("agentmesh.exe")) else {
-        return bad("installed exe", "LOCALAPPDATA variable missing", fix);
+    let Some(exe) = crate::sys::data_dir().map(|d| d.join("bin").join(crate::sys::exe_name("agentmesh"))) else {
+        return bad("installed exe", "data folder variable missing", fix);
     };
     if !exe.exists() {
         return bad("installed exe", format!("{} missing", exe.display()), fix);
@@ -161,8 +157,8 @@ fn installed_exe() -> Check {
 }
 
 fn plugins() -> Vec<Check> {
-    let data = data_dir().unwrap_or_default().join("plugins");
-    let opencode = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join(".config/opencode");
+    let data = crate::sys::data_dir().unwrap_or_default().join("plugins");
+    let opencode = crate::sys::home().unwrap_or_default().join(".config/opencode");
     let has = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("agentmesh"));
     [
         ("plugin claude", has(&data.join("claude/agentmesh/.mcp.json")), "agentmesh setup claude"),

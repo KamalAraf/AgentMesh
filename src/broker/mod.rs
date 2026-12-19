@@ -1,7 +1,7 @@
 //! The broker: a mail carrier with a ledger. It validates, records and delivers; it decides nothing.
 //!
 //! Every connection is request/response: on a synchronous Windows pipe a blocked ReadFile
-//! would also block the WriteFile calls of other threads on the same handle.
+//! would also block the WriteFile calls of other threads on the same handle (see `sys`).
 //! Live messages arrive by long-poll (`inbox` with `wait_s`) on a Condvar: zero CPU.
 
 mod admin;
@@ -16,12 +16,12 @@ use crate::client::read_line_limited;
 use crate::log::EventLog;
 use crate::model::{self, Envelope, GENERAL, MAX_FRAME, PROTOCOL_VERSION, SYSTEM, Subscription, USER};
 use crate::repo::{self, Repo};
+use crate::sys;
+use crate::sys::Conn;
 use crate::task::Task;
-use crate::win;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -251,16 +251,15 @@ fn io_err(e: io::Error) -> ApiError {
 /// Starts the broker in the current process and does not return until it receives `stop`.
 pub fn run(repo: Repo) -> Result<(), String> {
     std::fs::create_dir_all(&repo.dir).map_err(|e| e.to_string())?;
-    let sec = win::PipeSecurity::current_user_only().map_err(|e| e.to_string())?;
-    // Lock first (first pipe instance), then the log: two brokers never open the same log.
-    let first = win::create_pipe_instance(&repo.pipe_name, &sec, true)
+    // Lock first (the endpoint), then the log: two brokers never open the same log.
+    let mut listener = sys::Listener::bind(&repo.pipe_name)
         .map_err(|e| format!("broker already running for this repository ({e})"))?;
     let gitignore_warning = repo::check_tokens_ignored(&repo)?;
 
     let mut persisted: Persisted =
         std::fs::read(repo.state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
     if persisted.session_id.is_empty() {
-        persisted.session_id = format!("s-{}", win::random_hex(6).map_err(|e| e.to_string())?);
+        persisted.session_id = format!("s-{}", sys::random_hex(6).map_err(|e| e.to_string())?);
     }
     if persisted.base.is_none() {
         persisted.base = repo::current_branch(&repo.root);
@@ -348,29 +347,29 @@ pub fn run(repo: Repo) -> Result<(), String> {
         }
     });
 
-    let mut pipe = first;
     loop {
-        if let Err(e) = win::wait_for_client(&pipe) {
-            eprintln!("connection failed: {e}");
-            continue;
-        }
-        // A new instance right away, so later clients do not find the pipe busy.
-        let next = win::create_pipe_instance(&repo.pipe_name, &sec, false).map_err(|e| e.to_string())?;
+        let pipe = match listener.accept() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("connection failed: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
         let conn_id = shared.next_conn.fetch_add(1, Ordering::Relaxed);
         let sh = Arc::clone(&shared);
         std::thread::spawn(move || serve(sh, pipe, conn_id));
-        pipe = next;
     }
 }
 
-fn respond(pipe: &File, v: &Value) -> io::Result<()> {
+fn respond(pipe: &Conn, v: &Value) -> io::Result<()> {
     let mut line = serde_json::to_vec(v).map_err(io::Error::other)?;
     line.push(b'\n');
     let mut w = pipe;
     w.write_all(&line)
 }
 
-fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
+fn serve(shared: Arc<Shared>, pipe: Conn, conn: u64) {
     let mut who: Option<Who> = None;
     let mut session_agent: Option<String> = None;
     let mut reader = BufReader::new(&pipe);
@@ -415,7 +414,7 @@ fn serve(shared: Arc<Shared>, pipe: File, conn: u64) {
                     }
                     v["ok"] = Value::Bool(true);
                     let _ = respond(&pipe, &v);
-                    win::flush_pipe(&pipe);
+                    sys::flush(&pipe);
                     std::process::exit(0);
                 }
                 Err(e) => Err(e),

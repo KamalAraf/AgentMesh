@@ -5,7 +5,7 @@ use crate::chat;
 use crate::client::{Client, ClientError, Ident};
 use crate::model;
 use crate::repo::{self, Repo};
-use crate::win;
+use crate::sys;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -43,25 +43,18 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
 }
 
 fn spawn_broker(repo: &Repo) -> Result<u32, Fail> {
-    use std::os::windows::process::CommandExt;
-    // Invisible console (not DETACHED_PROCESS): the broker's console children, like git, inherit it
-    // instead of each opening a visible window.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::fs::create_dir_all(&repo.dir).map_err(|e| Fail::Other(e.to_string()))?;
     let log_path = repo.dir.join("broker.log");
     let log = std::fs::File::create(&log_path).map_err(|e| Fail::Other(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| Fail::Other(e.to_string()))?;
-    win::stop_inheriting_std_handles();
-    let mut child = std::process::Command::new(exe)
-        .arg("__broker")
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("__broker")
         .current_dir(&repo.root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(log)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map_err(|e| Fail::Other(format!("broker start failed: {e}")))?;
+        .stderr(log);
+    sys::detach(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| Fail::Other(format!("broker start failed: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match Client::connect(repo, &Ident::User) {

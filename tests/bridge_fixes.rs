@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{TestRepo, commit_file, mcp_session};
+use common::{TestRepo, commit_file, mcp_session, sleep_worker};
 use serde_json::{Value, json};
 
 fn call(id: u64, name: &str, args: Value) -> Value {
@@ -43,10 +43,9 @@ fn agents_show_mode_running_worker_and_rooms() {
     let r = TestRepo::new("agentsmode", true);
     commit_file(&r.dir, "src/a.rs", "a", "init src");
     std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
-    // `ping` is a worker that keeps running for the test.
     std::fs::write(
         r.dir.join(".agentmesh/agentmesh.toml"),
-        "[agents.slow-1]\nworker = [\"ping\", \"-n\", \"30\", \"127.0.0.1\"]\n",
+        format!("[agents.slow-1]\nworker = {}\n", sleep_worker(30)),
     )
     .unwrap();
     r.start();

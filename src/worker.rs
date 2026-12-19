@@ -1,10 +1,10 @@
 //! Headless worker: agent config (`.agentmesh/agentmesh.toml`), executable resolution
-//! (also behind npm `.cmd` shims), prompt and launch inside a Job Object.
+//! (also behind npm `.cmd` shims on Windows), prompt and launch as one process tree.
 //! The prompt always goes through stdin: never on a command line, never through a shell.
 
 use crate::repo::Repo;
+use crate::sys::{self, Job};
 use crate::task::Task;
-use crate::win::{self, Job};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -216,8 +216,10 @@ pub fn resolve_program(name: &str) -> Result<(PathBuf, Vec<String>), String> {
     let p = Path::new(name);
     let candidate = if p.components().count() > 1 || p.extension().is_some() {
         Some(p.to_path_buf()).filter(|p| p.is_file())
-    } else {
+    } else if cfg!(windows) {
         find_in_path(&format!("{name}.exe")).or_else(|| find_in_path(&format!("{name}.cmd")))
+    } else {
+        find_in_path(name)
     };
     let path = candidate.ok_or_else(|| format!("'{name}' not found in PATH"))?;
     let ext = path.extension().map(|e| e.to_ascii_lowercase()).unwrap_or_default();
@@ -277,42 +279,30 @@ say why and exit.\n",
     s
 }
 
-/// Starts the worker suspended, puts it in its Job Object and only then resumes it: this way every
-/// process it spawns stays in the job and the whole tree can be terminated.
+/// Starts the worker as its own process tree (`sys::spawn_tree`), so the whole tree can be terminated.
 /// `AGENTMESH_AGENT` makes the CLI's AgentMesh plugin join the chat with the worker's id.
 pub fn spawn(argv: &[String], cwd: &Path, log: File, agent: &str) -> Result<(Child, Job), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_SUSPENDED: u32 = 0x0000_0004;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let (program, prefix) = resolve_program(argv.first().ok_or("empty worker")?)?;
-    let job = Job::new().map_err(|e| format!("Job Object: {e}"))?;
-    let mut child = Command::new(&program)
-        .args(&prefix)
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix)
         .args(&argv[1..])
         .current_dir(cwd)
         .env(crate::identity::AGENT_ENV, agent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(log)
-        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("starting {} failed: {e}", program.display()))?;
-    let started = job.assign(&child).and_then(|()| win::resume_process(child.id()));
-    if let Err(e) = started {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("starting the worker failed: {e}"));
-    }
-    Ok((child, job))
+        .stderr(log);
+    sys::spawn_tree(&mut cmd).map_err(|e| format!("starting {} failed: {e}", program.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     const COPILOT_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\n\
 IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\n\
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@github\\copilot\\npm-loader.js\" %*\r\n";
+    #[cfg(windows)]
     const OPENCODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n";
 
     #[test]
@@ -329,6 +319,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     }
 
     #[test]
+    #[cfg(windows)] // .cmd shims and backslash paths exist only there
     fn npm_shims_resolve_to_the_real_program() {
         let dir = std::env::temp_dir().join(format!("agentmesh-shim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

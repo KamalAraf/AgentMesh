@@ -1,8 +1,8 @@
 //! Management operations: identification, agents, status, registration and shutdown.
 
 use super::{ApiError, KEEPALIVE, Res, Session, Shared, State, Who, err, io_err, tasks, workers, write_atomic};
+use crate::sys::Conn;
 use crate::task::Task;
-use std::fs::File;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ const DEFAULT_DRAIN_S: u64 = 600;
 /// How long an automatic id stays reserved before the bridge opens the session.
 const RESERVATION: Duration = Duration::from_secs(30);
 use crate::model::{self, GENERAL, PROTOCOL_VERSION, SYSTEM, USER};
-use crate::win;
+use crate::sys;
 use serde_json::{Value, json};
 
 pub(super) fn hello(
@@ -137,7 +137,7 @@ fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result
             ));
         }
     }
-    let token = win::random_hex(16).map_err(|e| err("io_error", e.to_string()))?;
+    let token = sys::random_hex(16).map_err(|e| err("io_error", e.to_string()))?;
     let mut tokens = st.tokens.clone();
     tokens.insert(id.to_string(), token.clone());
     let data = serde_json::to_vec_pretty(&tokens).map_err(|e| err("io_error", e.to_string()))?;
@@ -200,7 +200,7 @@ pub(super) fn provider_of(st: &State, agent: &str) -> Option<String> {
 /// Shutdown. With running tasks: without options it refuses, `force` blocks them (worktree and
 /// lease untouched), `drain` waits for them to leave running; if the timeout expires or the client
 /// disappears (Ctrl+C) the drain is cancelled and the broker stays operational.
-pub(super) fn stop(shared: &Shared, req: &Value, pipe: &File) -> Res {
+pub(super) fn stop(shared: &Shared, req: &Value, pipe: &Conn) -> Res {
     let (drain, force) = (req["drain"] == Value::Bool(true), req["force"] == Value::Bool(true));
     if drain && force {
         return Err(err("bad_request", "use --drain or --force, not both"));
@@ -248,7 +248,7 @@ fn describe(tasks: &[Task]) -> String {
 
 /// Wait until no task is running. Every event wakes the Condvar; the keepalive detects
 /// a client that is gone. On timeout or abandonment the drain is cancelled.
-fn wait_drained(shared: &Shared, pipe: &File, deadline: Instant) -> Result<(), ApiError> {
+fn wait_drained(shared: &Shared, pipe: &Conn, deadline: Instant) -> Result<(), ApiError> {
     let mut st = State::lock(shared);
     loop {
         let running = tasks::running(&st);

@@ -3,29 +3,16 @@
 
 mod common;
 
-use common::TestRepo;
+use common::{RawConn, TestRepo, connect_raw};
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 
-/// Broker pipe name: same computation as `repo::discover` (FNV-1a of the common dir).
-fn pipe_of(r: &TestRepo) -> String {
-    let canon = std::fs::canonicalize(r.dir.join(".git")).unwrap();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in canon.to_string_lossy().to_lowercase().bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!(r"\\.\pipe\agentmesh-{h:016x}")
-}
-
-struct Conn(BufReader<File>);
+struct Conn(BufReader<RawConn>);
 
 impl Conn {
     /// `agent`: None for the user.
     fn open(r: &TestRepo, agent: Option<&str>) -> Conn {
-        let f = OpenOptions::new().read(true).write(true).open(pipe_of(r)).unwrap();
-        let mut c = Conn(BufReader::new(f));
+        let mut c = Conn(BufReader::new(connect_raw(r)));
         let hello = match agent {
             None => json!({"op": "hello"}),
             Some(a) => {

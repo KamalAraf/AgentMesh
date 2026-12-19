@@ -2,8 +2,8 @@
 
 use crate::model::MAX_FRAME;
 use crate::repo::Repo;
+use crate::sys::Conn;
 use serde_json::{Value, json};
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 
 #[derive(Debug)]
@@ -76,13 +76,13 @@ fn too_large() -> io::Error {
 }
 
 pub struct Client {
-    r: BufReader<File>,
+    r: BufReader<Conn>,
     pub hello: Value,
 }
 
 impl Client {
     pub fn connect(repo: &Repo, ident: &Ident) -> Result<Client, ClientError> {
-        let file = crate::win::connect_pipe(&repo.pipe_name).map_err(|e| match e.kind() {
+        let file = crate::sys::connect(&repo.pipe_name).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => ClientError::Offline,
             _ => ClientError::Io(e.to_string()),
         })?;
