@@ -1,5 +1,7 @@
 # Plan: AgentMesh
 
+This is the original design document, written for the first Windows-only version. Linux and macOS support and nodes came later: see the [README](../README.md) and [nodes.md](nodes.md).
+
 ## Goal
 
 A single `AgentMesh.exe` executable that lets Claude Code, GitHub Copilot CLI, OpenCode (and other CLI agents) communicate and work together on a local repository through shared chat.

@@ -18,7 +18,7 @@ const target = TARGETS[`${process.platform}-${process.arch}`];
 const exe = target && path.join(__dirname, target, process.platform === 'win32' ? 'agentmesh.exe' : 'agentmesh');
 if (!exe || !fs.existsSync(exe)) {
   console.error(`agentmesh: no prebuilt binary for ${process.platform}-${process.arch}.
-Build it from source: https://github.com/KamalAraf/AgentMesh#from-source`);
+Build it from source: https://github.com/KamalAraf/AgentMesh#installation`);
   process.exit(1);
 }
 if (process.platform !== 'win32') {

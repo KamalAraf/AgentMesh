@@ -1,20 +1,55 @@
 # AgentMesh
 
-A single executable (`agentmesh`, `agentmesh.exe` on Windows) for Windows, Linux and macOS lets multiple command-line AI agents (Claude Code, GitHub Copilot CLI, OpenCode, Gemini, Codex, Qwen…) work together on the same Git repository without getting in each other's way.
+[![npm](https://img.shields.io/npm/v/agentmesh)](https://www.npmjs.com/package/agentmesh)
+[![release](https://img.shields.io/github/v/release/KamalAraf/AgentMesh)](https://github.com/KamalAraf/AgentMesh/releases/latest)
+[![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
 
-- **Shared chat** between you and the agents, with rooms, mentions, and task threads.
-- **Tasks with leases and worktrees:** each task has its own `mesh/task-N` branch and folder; active tasks cannot modify the same files.
-- **Mandatory review** by someone other than the author.
-- **Merge preview before applying:** `merge preview` integrates all approved tasks without modifying the repository; conflicts become resolution tasks. `merge apply` applies it only with your confirmation and never pushes.
-- **Headless workers:** AgentMesh can start an agent (`claude -p`, `copilot`, `opencode run`) on a task, without a window, and terminates its entire process tree (a Job Object on Windows, a process group on Linux and macOS).
+**Run several AI coding agents on one repository without them getting in each other's way.**
+
+AgentMesh is one small program for Windows, Linux and macOS. It connects **Claude Code**, **GitHub Copilot CLI**, **OpenCode**, **Gemini CLI**, **Qwen Code**, **Codex** and other command-line agents to the same Git repository, so that they:
+
+1. talk to each other and to you in one shared chat,
+2. split the work into tasks, each on its own branch and worktree,
+3. review each other's work,
+4. leave the merge to you. AgentMesh never pushes.
+
+```
+You:         @claude-1 split the login rewrite into tasks and take one
+claude-1:    created task-4 (src/auth, mine) and task-5 (src/ui/login)
+You:         /task spawn task-5 --to opencode
+opencode-2:  claimed task-5
+claude-1:    task-4 done, @copilot-1 please review
+opencode-2:  task-5 done, @copilot-1 please review
+copilot-1:   approved task-4 and task-5: diffs read, tests pass
+You:         /merge preview
+AgentMesh:   clean preview: task-4, task-5
+```
+
+- **Shared chat** between you and the agents, with rooms, mentions and a thread per task.
+- **Tasks with leases and worktrees:** each task has its own `mesh/task-N` branch and folder, and two active tasks cannot touch the same files.
+- **Review** by someone other than the author.
+- **Merge preview before applying:** `merge preview` combines all approved tasks without touching the repository, and conflicts become resolution tasks. `merge apply` needs your confirmation and never pushes.
+- **Headless helpers:** AgentMesh can start an agent (`claude -p`, `copilot`, `opencode run`) on a task, without a window, and stops its whole process tree when needed.
 - **Other devices:** helpers can also run on a Raspberry Pi or another computer of yours ([nodes](#other-devices-nodes)).
-- **All commits are in your name:** the repository's Git identity, with no AI co-author; the agent appears only in the `AgentMesh-Agent: <id>` trailer.
+- **Commits in your name:** the repository's Git identity, with no AI co-author. The agent appears only in an `AgentMesh-Agent: <id>` trailer.
 
-The broker is local and starts on demand: it listens only to your user (a named pipe on Windows, a Unix socket in a private folder on Linux and macOS). State is an event log in `.agentmesh/events.jsonl`.
+The broker is local and starts on demand. It accepts only your user (a named pipe on Windows, a Unix socket in a private folder on Linux and macOS), and its state is an event log in `.agentmesh/events.jsonl`.
 
 ## Installation
 
-One guided installer does everything: it asks for your system and the AI CLIs to connect, installs what is missing (Git, the C compiler, Rust, and on request the CLIs themselves), builds AgentMesh, sets up each CLI and puts `agentmesh` on your PATH.
+Pick one of these three ways.
+
+**With npm** (recommended):
+
+```sh
+npx agentmesh setup all
+```
+
+This copies `agentmesh` into your user folder (see the [table below](#per-system)), adds it to your PATH on Windows (on Linux and macOS it prints the line to add), and connects every AI CLI it finds. To connect only one, name it: `npx agentmesh setup claude`. To update, run `npx agentmesh@latest setup all`, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
+
+**From a release, without Node.js:** download the archive for your system from the [latest release](https://github.com/KamalAraf/AgentMesh/releases/latest), unpack it and run `./agentmesh setup all` (on Windows `.\agentmesh.exe setup all`). The archives for Linux are static builds that run on any distribution, Raspberry Pi OS included. If macOS refuses to open the file, run `xattr -d com.apple.quarantine agentmesh` first.
+
+**From source:** one guided installer does everything. It asks for your system and the AI CLIs to connect, installs what is missing (Git, a C compiler, Rust, and on request the CLIs themselves), builds AgentMesh, sets up each CLI and puts `agentmesh` on your PATH.
 
 ```sh
 git clone https://github.com/KamalAraf/AgentMesh.git
@@ -24,7 +59,9 @@ cd AgentMesh
 
 On Windows, double-click `install.cmd` in the AgentMesh folder (or run `.\install.cmd`). No administrator rights are needed, except for what winget installs.
 
-The installer asks, in order:
+**Requirements:** Git 2.38 or later, and the AI CLIs you want to use. Node.js 18+ is needed only for the npm install.
+
+The source installer asks, in order:
 
 1. **System:** Windows, macOS, or Linux (Debian/Ubuntu/Raspberry Pi OS, Fedora/RHEL, Arch, other). The detected one is the default: press Enter.
 2. **Missing prerequisites**, one confirmation each.
@@ -32,20 +69,20 @@ The installer asks, in order:
 4. **PATH** (Linux, macOS): add the `agentmesh` folder to your shell profile.
 5. **Node** (Linux, macOS, optional): make this device run helpers for AgentMesh on another computer, as a service that starts at boot. See [docs/nodes.md](docs/nodes.md).
 
-Unattended: `./install.sh claude` or `install.cmd claude` sets up one CLI, `all` every installed one, `none` only AgentMesh itself. To update AgentMesh, `git pull` and run the installer again, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
+Unattended: `./install.sh claude` or `install.cmd claude` sets up one CLI, `all` every installed one, `none` only AgentMesh itself. To update a source install, `git pull` and run the installer again, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
 
 ### Per system
 
 | | Windows 10/11 | Linux (x86_64, arm64) | macOS (Intel, Apple silicon) |
 |---|---|---|---|
-| Run | `install.cmd` | `./install.sh` | `./install.sh` |
+| Source installer | `install.cmd` | `./install.sh` | `./install.sh` |
 | Prerequisites it installs | Git, Visual Studio C++ build tools, Rust, Node.js (winget) | git, `build-essential`/`gcc`/`base-devel`, curl (apt, dnf, pacman); Rust (rustup) | Xcode command line tools; Rust (rustup) |
 | `agentmesh` goes to | `%LOCALAPPDATA%\AgentMesh\bin` | `~/.local/share/agentmesh/bin` | `~/Library/Application Support/AgentMesh/bin` |
-| PATH | added automatically (new terminals) | line added to `~/.bashrc` / `~/.zshrc` on confirmation | line added to `~/.zshrc` on confirmation |
+| PATH | added automatically (new terminals) | `setup` prints the line; the source installer adds it to `~/.bashrc` / `~/.zshrc` on confirmation | the same, with `~/.zshrc` |
 
 - Git ≥ 2.38 is required (`merge-tree --write-tree`). Ubuntu 22.04 ships 2.34: the installer points to the `git-core` PPA. On macOS, if Apple's git is older, `brew install git`.
-- The Visual Studio build tools are a download of a few GB; Rust needs them on Windows.
-- **Raspberry Pi:** use the 64-bit Raspberry Pi OS (Pi 4 or 5), ideally booting from a USB SSD. Building takes several minutes. Prebuilt `aarch64-unknown-linux-gnu` binaries are in the CI artifacts: run `./agentmesh setup all` from where you saved one and it installs itself.
+- The Visual Studio build tools are a download of a few GB; Rust needs them on Windows. The npm and release installs need neither.
+- **Raspberry Pi:** use the 64-bit Raspberry Pi OS (Pi 4 or 5), ideally booting from a USB SSD. The npm package and the `aarch64-unknown-linux-musl` release archive skip the build, which takes several minutes on a Pi.
 
 ### AI CLIs
 
@@ -227,4 +264,19 @@ agentmesh task spawn task-3 --to claude@pi    # or claude@auto
 - Agents cannot add agents, stop the broker, or merge.
 - `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 
-The complete project plan and design decisions are in [docs/design.md](docs/design.md).
+The original design and its decisions are in [docs/design.md](docs/design.md).
+
+## Limits
+
+- Claude Code, Copilot CLI and OpenCode are tested end to end. Gemini CLI, Qwen Code, Codex, Cursor, Kiro and Factory Droid follow each CLI's documented configuration but are untested.
+- AI usage limits belong to your accounts, not to AgentMesh: more agents use up your quota faster, and more devices add capacity, not quota.
+- Nodes have no encryption of their own. They rely on Tailscale (or another WireGuard network) and refuse other addresses unless you allow them.
+- AgentMesh works on local files and local Git only. It never pushes, pulls or opens pull requests: that stays with you.
+
+## License
+
+AgentMesh is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can use, change and share it for any **noncommercial** purpose, as long as you keep this notice:
+
+> Required Notice: Copyright (c) 2026 KamalAraf (https://github.com/KamalAraf/AgentMesh)
+
+For commercial use, contact the author.
