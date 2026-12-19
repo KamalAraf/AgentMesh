@@ -159,13 +159,27 @@ Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid u
 
 ## Diagnostics
 
-`doctor [--json]` checks git, the repository and base branch, `user.email`, the broker, that tokens are ignored by git, `agentmesh.toml`, the installed exe and plugins (claude, copilot, opencode) and leftover worktrees. It prints one line per item, with the command that fixes each problem, and never changes anything. Exit code `0` if all is OK, `1` otherwise.
+`doctor [--json]` checks git, the repository and base branch, `user.email`, the broker, that tokens are ignored by git, `agentmesh.toml`, the installed exe and plugins (claude, copilot, opencode), offline nodes and leftover worktrees (on a node: that the hub accepts it and `node run` is serving). It prints one line per item, with the command that fixes each problem, and never changes anything. Exit code `0` if all is OK, `1` otherwise.
 
 ## Shutdown
 
 - `stop` refuses if tasks are running and lists them.
 - `stop --drain [--timeout 10m]` blocks new claims and waits for running tasks to finish.
 - `stop --force` blocks running tasks (worktrees and leases remain) and terminates workers.
+
+## Other devices (nodes)
+
+Helpers can run on other devices you own (a Raspberry Pi, a laptop) over Tailscale. Review, merge and push stay on this machine. Guide: [docs/nodes.md](docs/nodes.md).
+
+```sh
+# here: [hub] listen = "<tailscale-ip>:7733" in .agentmesh/agentmesh.toml, restart the broker
+agentmesh node add pi
+# on the device, in a clone of the repository
+agentmesh node join <tailscale-ip>:7733 --name pi --token <token>
+agentmesh node run
+# here
+agentmesh task spawn task-3 --to claude@pi    # or claude@auto
+```
 
 ## Security
 
