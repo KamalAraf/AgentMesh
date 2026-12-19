@@ -76,15 +76,19 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
     match crate::sys::add_to_user_path(&bin.display().to_string()) {
         Ok(true) => println!("PATH: added {} (applies to terminals opened from now on)", bin.display()),
         Ok(false) => println!("PATH: {} is already there", bin.display()),
-        Err(e) => println!("PATH: not updated ({e}); add {} manually", bin.display()),
+        Err(e) => println!("PATH: {} not added: {e}", bin.display()),
     }
     // Forward slashes: valid in both bash and PowerShell, no escaping in the JSON.
     let exe = exe.display().to_string().replace('\\', "/");
     let base = data_dir()?.join("plugins");
     let mut failed = Vec::new();
     for t in targets {
-        // With `all`, CLIs configured only through files are set up only if already installed.
-        if all && config_root(t).is_some_and(|r| !home.join(r).exists()) {
+        // With `all`, only installed CLIs: by their config folder, or the program for plugin CLIs.
+        let missing = match config_root(t) {
+            Some(r) => !home.join(r).exists(),
+            None => matches!(t, "claude" | "copilot") && crate::worker::resolve_program(t).is_err(),
+        };
+        if all && missing {
             continue;
         }
         let result = match t {

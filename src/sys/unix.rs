@@ -197,5 +197,7 @@ pub fn add_to_user_path(dir: &str) -> io::Result<bool> {
     if std::env::split_paths(&path).any(|p| p == std::path::Path::new(dir)) {
         return Ok(false);
     }
-    Err(io::Error::other(format!("add `export PATH=\"{dir}:$PATH\"` to your shell profile")))
+    Err(io::Error::other(format!(
+        "add `export PATH=\"{dir}:$PATH\"` to your shell profile (AgentMesh does not edit it)"
+    )))
 }
