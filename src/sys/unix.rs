@@ -115,7 +115,8 @@ impl Job {
             return Ok(1);
         }
         let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ESRCH) { Ok(0) } else { Err(e) }
+        // macOS answers EPERM when the group holds only zombies: our own group, so nothing is alive.
+        if matches!(e.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) { Ok(0) } else { Err(e) }
     }
 }
 
