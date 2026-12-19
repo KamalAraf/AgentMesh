@@ -26,7 +26,7 @@ From a new terminal, `agentmesh` works in any folder. After updating the code, j
 
 ## Install on Linux, macOS and Raspberry Pi
 
-Requirements: Git ≥ 2.31, Rust via [rustup](https://rustup.rs), and a C linker (`build-essential` on Debian/Ubuntu/Raspberry Pi OS, Xcode command line tools on macOS).
+Requirements: Git ≥ 2.38, Rust via [rustup](https://rustup.rs), and a C linker (`build-essential` on Debian/Ubuntu/Raspberry Pi OS, Xcode command line tools on macOS).
 
 ```sh
 git clone https://github.com/KamalAraf/AgentMesh.git

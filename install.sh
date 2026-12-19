@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+cd "$(dirname "$0")"
 
 target="${1:-all}"
 if [ $# -gt 1 ]; then
@@ -8,14 +9,14 @@ if [ $# -gt 1 ]; then
 fi
 
 if ! command -v git >/dev/null 2>&1; then
-  echo "git >= 2.31 is required. Install it with your package manager." >&2
+  echo "git >= 2.38 is required. Install it with your package manager." >&2
   exit 1
 fi
 git_version=$(git version | awk '{print $3}')
 git_major=$(echo "$git_version" | cut -d. -f1)
 git_minor=$(echo "$git_version" | cut -d. -f2)
-if [ "${git_major:-0}" -lt 2 ] || { [ "${git_major:-0}" -eq 2 ] && [ "${git_minor:-0}" -lt 31 ]; }; then
-  echo "git >= 2.31 is required (found ${git_version:-unknown}). Install a newer git with your package manager." >&2
+if [ "${git_major:-0}" -lt 2 ] || { [ "${git_major:-0}" -eq 2 ] && [ "${git_minor:-0}" -lt 38 ]; }; then
+  echo "git >= 2.38 is required (found ${git_version:-unknown}). Install a newer git with your package manager." >&2
   exit 1
 fi
 
