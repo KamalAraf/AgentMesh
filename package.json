@@ -1,0 +1,37 @@
+{
+  "name": "agentmesh",
+  "version": "0.1.0",
+  "description": "Let Claude Code, GitHub Copilot CLI, OpenCode and other AI coding CLIs work in parallel on the same git repository: shared chat, tasks with worktrees, reviews and merges",
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "claude-code",
+    "github-copilot",
+    "opencode",
+    "gemini-cli",
+    "codex",
+    "mcp",
+    "git",
+    "worktree",
+    "cli"
+  ],
+  "homepage": "https://github.com/KamalAraf/AgentMesh#readme",
+  "bugs": {
+    "url": "https://github.com/KamalAraf/AgentMesh/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KamalAraf/AgentMesh.git"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "KamalAraf (https://github.com/KamalAraf)",
+  "bin": {
+    "agentmesh": "bin/agentmesh.js"
+  },
+  "files": [
+    "bin/"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Local broker that lets several command-line AI agents work in parallel on the same git repository"
 authors = ["KamalAraf"]
+license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/KamalAraf/AgentMesh"
 readme = "README.md"
 keywords = ["agents", "mcp", "git", "worktree", "cli"]

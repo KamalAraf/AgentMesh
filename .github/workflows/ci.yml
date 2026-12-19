@@ -23,7 +23,7 @@ jobs:
           - ubuntu-latest
           - macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -36,8 +36,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --no-fail-fast
 
-  release:
-    name: Release (${{ matrix.target }})
+  build:
+    name: Build (${{ matrix.target }})
     needs: check
     runs-on: ${{ matrix.os }}
     strategy:
@@ -47,11 +47,12 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary: agentmesh.exe
+          # musl: static binaries that run on any Linux, including older Raspberry Pi OS
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
             binary: agentmesh
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
             binary: agentmesh
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -60,14 +61,58 @@ jobs:
             target: x86_64-apple-darwin
             binary: agentmesh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agentmesh-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
           if-no-files-found: error
+
+  release:
+    name: Draft release and npm package
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Check that the tag matches Cargo.toml and package.json
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$v\"" Cargo.toml
+          test "$(node -p 'require("./package.json").version')" = "$v"
+      - name: Build the archives and the npm package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir dist stage
+          for dir in artifacts/agentmesh-*; do
+            target="${dir#artifacts/agentmesh-}"
+            name="agentmesh-$v-$target"
+            mkdir -p "bin/$target" "stage/$name"
+            cp "$dir"/* "bin/$target/"
+            cp "$dir"/* LICENSE README.md "stage/$name/"
+            chmod +x "bin/$target"/agentmesh* "stage/$name"/agentmesh*
+            case "$target" in
+              *windows*) (cd stage && zip -qr "../dist/$name.zip" "$name") ;;
+              *) tar -czf "dist/$name.tar.gz" -C stage "$name" ;;
+            esac
+          done
+          node bin/agentmesh.js version
+          npm pack --pack-destination dist
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v h="## [$v]" 'index($0, h) == 1 {f = 1; next} /^## \[/ || /^\[.*\]: / {f = 0} f' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --title "AgentMesh $v" --notes-file notes.md
