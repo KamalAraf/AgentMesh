@@ -25,7 +25,7 @@ The `agentmesh` skill is identical in every folder that has one. It explains to 
 
 ## Installation
 
-For one agent: double-click `setup.cmd` in its folder. For all: double-click `setup.cmd` in the AgentMesh project root. If the executable is already installed, you can also run:
+The guided installer in the AgentMesh root does everything: `install.cmd` on Windows (double-click), `./install.sh` on Linux, macOS and Raspberry Pi. On Windows, `setup.cmd` in a folder here runs it for that CLI only. If the executable is already installed, you can also run:
 
 ```
 agentmesh setup all     # or one of: claude copilot opencode gemini qwen codex cursor kiro droid
@@ -35,9 +35,9 @@ With `all`, the file-based CLIs (Gemini onward) are set up only if their home fo
 
 `setup` does the following:
 
-- adds `%LOCALAPPDATA%\AgentMesh\bin` to the user's PATH (once, without changing other entries);
-- copies the executable to `%LOCALAPPDATA%\AgentMesh\bin` (so `cargo build` never encounters an executable locked by open CLIs);
-- writes the plugins to `%LOCALAPPDATA%\AgentMesh\plugins`;
+- copies the executable to `bin` in the AgentMesh data folder (so `cargo build` never encounters an executable locked by open CLIs): `%LOCALAPPDATA%\AgentMesh` on Windows, `~/.local/share/agentmesh` on Linux, `~/Library/Application Support/AgentMesh` on macOS;
+- on Windows, adds that `bin` to the user's PATH (once, without changing other entries); on Linux and macOS it prints the line to add (the installer offers to add it);
+- writes the plugins to `plugins` in the same data folder;
 - registers them with the CLIs:
   - Claude Code: `claude plugin marketplace add` and `claude plugin install agentmesh@agentmesh`;
   - Copilot: `copilot plugin marketplace add` and `copilot plugin install agentmesh@agentmesh`;

@@ -62,13 +62,15 @@ const MCP_JSON: &[(&str, &str, &str)] = &[
 ];
 const TARGETS: &[&str] = &["claude", "copilot", "opencode", "gemini", "qwen", "codex", "cursor", "kiro", "droid"];
 
-/// `setup <cli|all>`: install the plugin or MCP config in the user's CLI.
+/// `setup <cli|all|none>`: install the executable, then the plugin or MCP config in the user's CLIs.
 pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
     let all = target == Some("all");
     let targets: Vec<&str> = match target {
         Some("all") => TARGETS.to_vec(),
+        // Only the executable and PATH (the installers, when no CLI is chosen).
+        Some("none") => vec![],
         Some(t) if TARGETS.contains(&t) => vec![t],
-        _ => return Err(format!("setup: specify {} or all", TARGETS.join(", "))),
+        _ => return Err(format!("setup: specify {}, all or none", TARGETS.join(", "))),
     };
     let home = home()?;
     let bin = data_dir()?.join("bin");

@@ -39,8 +39,9 @@ Usage: agentmesh <command> [options]
                                        MCP stdio server (started by the AI client, not the user);
                                        without --agent it uses AGENTMESH_AGENT, otherwise an
                                        automatic id <cli>-N
-  setup <cli|all>                      install AgentMesh in a CLI: claude, copilot, opencode, gemini,
-                                       qwen, codex, cursor, kiro, droid (all: those installed)
+  setup <cli|all|none>                 install AgentMesh in a CLI: claude, copilot, opencode, gemini,
+                                       qwen, codex, cursor, kiro, droid (all: those installed;
+                                       none: only the executable and PATH)
   instructions [--agent <id>]          rules for agents and MCP setup commands
   inbox [agent-id] --hook              for the Stop hook (Claude Code, Copilot CLI): blocks ending
                                        the turn only if there are new mentions
