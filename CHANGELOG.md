@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-20
+
+### Added
+
+- The Claude Code plugin installs straight from GitHub: `/plugin install agentmesh --marketplace KamalAraf/AgentMesh`. The repository is its own plugin marketplace, and the plugin has a README and an icon.
+- A demo of a real session at the top of the README.
+
+### Changed
+
+- `agentmesh mcp` finds the project from the `CLAUDE_PROJECT_DIR` variable that Claude Code sets, so the Claude Code plugin no longer passes `--repo`.
+- The README is shorter. The full reference moved to `docs/guide.md`, and the guided installer to `docs/install.md`.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added
@@ -18,4 +30,5 @@ All notable changes to this project are documented here. The format follows [Kee
 - `agentmesh doctor`, and `--json` output on every command.
 - Guided installers (`install.cmd`, `install.sh`), prebuilt binaries for five platforms and the `agentmesh-skill` npm package.
 
+[0.1.1]: https://github.com/KamalAraf/AgentMesh/releases/tag/v0.1.1
 [0.1.0]: https://github.com/KamalAraf/AgentMesh/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 {
   "name": "agentmesh-skill",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Let Claude Code, GitHub Copilot CLI, OpenCode and other AI coding CLIs work in parallel on the same git repository: shared chat, tasks with worktrees, reviews and merges",
   "keywords": [
     "ai-agents",
