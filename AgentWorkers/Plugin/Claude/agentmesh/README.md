@@ -32,4 +32,4 @@ If you already ran `npx agentmesh-skill setup claude` or `setup all`, this plugi
 
 Everything stays on your computer. The MCP server talks only to the local AgentMesh broker of the project (a named pipe on Windows, a Unix socket in a private folder on Linux and macOS), and the broker keeps its state in `.agentmesh/` inside the repository. AgentMesh sends nothing over the network unless you set up nodes on your own devices.
 
-Documentation: [github.com/KamalAraf/AgentMesh](https://github.com/KamalAraf/AgentMesh). License: [PolyForm Noncommercial 1.0.0](https://github.com/KamalAraf/AgentMesh/blob/main/LICENSE).
+Documentation: [github.com/KamalAraf/AgentMesh](https://github.com/KamalAraf/AgentMesh). License: [MIT](https://github.com/KamalAraf/AgentMesh/blob/main/LICENSE).

@@ -6,6 +6,6 @@
   "author": { "name": "KamalAraf", "url": "https://github.com/KamalAraf" },
   "homepage": "https://github.com/KamalAraf/AgentMesh",
   "repository": "https://github.com/KamalAraf/AgentMesh",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "MIT",
   "keywords": ["agentmesh", "multi-agent", "git", "worktree", "mcp"]
 }

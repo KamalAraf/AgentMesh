@@ -23,7 +23,7 @@
     "type": "git",
     "url": "git+https://github.com/KamalAraf/AgentMesh.git"
   },
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "MIT",
   "author": "KamalAraf (https://github.com/KamalAraf)",
   "bin": {
     "agentmesh": "bin/agentmesh.js"

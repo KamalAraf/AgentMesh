@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/agentmesh-skill)](https://www.npmjs.com/package/agentmesh-skill)
 [![release](https://img.shields.io/github/v/release/KamalAraf/AgentMesh)](https://github.com/KamalAraf/AgentMesh/releases/latest)
-[![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **Run several AI coding agents on one repository without them getting in each other's way.**
 
@@ -102,8 +102,6 @@ Claude Code, Copilot CLI and OpenCode are tested end to end. The others follow e
 
 ## License
 
-AgentMesh is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can use, change and share it for any **noncommercial** purpose, as long as you keep this notice:
+AgentMesh is released under the [MIT License](LICENSE). You can use, change and share it for any purpose, commercial included, as long as you keep the copyright notice that credits the author:
 
-> Required Notice: Copyright (c) 2026 KamalAraf (https://github.com/KamalAraf/AgentMesh)
-
-For commercial use, contact the author.
+> Copyright (c) 2026 KamalAraf (https://github.com/KamalAraf/AgentMesh)

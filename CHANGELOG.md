@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- AgentMesh is now under the MIT License, instead of PolyForm Noncommercial: any use is allowed, commercial included, as long as the copyright notice stays.
 - `agentmesh mcp` finds the project from the `CLAUDE_PROJECT_DIR` variable that Claude Code sets, so the Claude Code plugin no longer passes `--repo`.
 - The README is shorter. The full reference moved to `docs/guide.md`, and the guided installer to `docs/install.md`.
 
