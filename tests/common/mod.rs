@@ -188,10 +188,16 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn start(r: &TestRepo, provider: &str) -> Bridge {
-        let mut child = Command::new(EXE)
+        let mut cmd = Command::new(EXE);
+        if provider == "claude" {
+            // As Claude Code starts a plugin server: in the plugin folder, with the project in CLAUDE_PROJECT_DIR.
+            cmd.env("CLAUDE_PROJECT_DIR", &r.dir).current_dir(std::env::temp_dir());
+        } else {
+            cmd.env_remove("CLAUDE_PROJECT_DIR").current_dir(&r.dir);
+        }
+        let mut child = cmd
             .args(["mcp", "--provider", provider])
             .env_remove("AGENTMESH_AGENT")
-            .current_dir(&r.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

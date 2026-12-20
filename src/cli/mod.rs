@@ -346,8 +346,14 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "merge" => merge::merge(&find_repo()?, a),
         "node" => node::run(&find_repo()?, a),
         "mcp" => {
-            let cwd = match a.get("repo") {
-                Some(p) => std::path::PathBuf::from(p),
+            // Clients start plugin servers in the plugin folder; Claude Code names the project in CLAUDE_PROJECT_DIR.
+            // Only for Claude: other CLIs started from a Claude Code terminal inherit the variable.
+            let project = (a.get("provider") == Some("claude"))
+                .then(|| std::env::var_os("CLAUDE_PROJECT_DIR"))
+                .flatten()
+                .filter(|v| !v.is_empty());
+            let cwd = match a.get("repo").map(std::path::PathBuf::from).or(project.map(std::path::PathBuf::from)) {
+                Some(p) => p,
                 None => std::env::current_dir().map_err(|e| Fail::Other(e.to_string()))?,
             };
             // Without an explicit id the bridge asks the broker for one for its provider (`--provider`).
