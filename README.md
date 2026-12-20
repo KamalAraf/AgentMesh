@@ -29,6 +29,12 @@ npx agentmesh-skill setup all
 
 This copies `agentmesh` into your user folder, adds it to your PATH on Windows (on Linux and macOS it prints the line to add), and connects every AI CLI it finds. To connect only one, name it: `npx agentmesh-skill setup claude`. To update, run `npx agentmesh-skill@latest setup all`, then restart the broker in your projects (`agentmesh stop`, `agentmesh start`).
 
+**Claude Code plugin only:** with `agentmesh` installed (for example with `npx agentmesh-skill setup none`, which changes no CLI), run this in Claude Code (2.1.275 or later):
+
+```
+/plugin install agentmesh --marketplace KamalAraf/AgentMesh
+```
+
 **From a release, without Node.js:** download the archive for your system from the [latest release](https://github.com/KamalAraf/AgentMesh/releases/latest), unpack it and run `./agentmesh setup all` (on Windows `.\agentmesh.exe setup all`). The Linux archives are static builds that run on any distribution, Raspberry Pi OS included. If macOS refuses to open the file, run `xattr -d com.apple.quarantine agentmesh` first.
 
 **From source:** clone the repository and run the guided installer, `./install.sh` on Linux and macOS or `install.cmd` on Windows. It installs what is missing (Git, a C compiler, Rust), builds AgentMesh and connects your CLIs. Details in [docs/install.md](docs/install.md).

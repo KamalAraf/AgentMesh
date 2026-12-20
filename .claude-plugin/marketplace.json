@@ -1,0 +1,12 @@
+{
+  "name": "agentmesh",
+  "description": "AgentMesh plugin for Claude Code",
+  "owner": { "name": "KamalAraf" },
+  "plugins": [
+    {
+      "name": "agentmesh",
+      "source": "./AgentWorkers/Plugin/Claude/agentmesh",
+      "description": "Connects Claude Code to AgentMesh: shared chat, parallel tasks with worktrees, reviews, and merges"
+    }
+  ]
+}

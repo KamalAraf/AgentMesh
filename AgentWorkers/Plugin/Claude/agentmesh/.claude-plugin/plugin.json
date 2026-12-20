@@ -1,9 +1,11 @@
 {
   "name": "agentmesh",
   "displayName": "AgentMesh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connects Claude Code to AgentMesh: shared chat with other agents, parallel tasks with Git worktrees, reviews, and merges",
-  "author": { "name": "KamalAraf" },
+  "author": { "name": "KamalAraf", "url": "https://github.com/KamalAraf" },
+  "homepage": "https://github.com/KamalAraf/AgentMesh",
   "repository": "https://github.com/KamalAraf/AgentMesh",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "keywords": ["agentmesh", "multi-agent", "git", "worktree", "mcp"]
 }
