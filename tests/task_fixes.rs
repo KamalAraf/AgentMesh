@@ -70,3 +70,19 @@ fn cancelled_dependency_is_rejected_and_announced() {
     assert_eq!(notice["room"], "task-2");
     assert_eq!(notice["to"][0], "a-1");
 }
+
+#[test]
+fn non_ascii_paths_are_checked_as_written() {
+    let r = setup("fix-unicode");
+    r.ok(&["task", "new", "Src", "--paths", "src"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "a-1"]);
+    let wt = r.worktree("task-1");
+    commit_file(&wt, "src/café.rs", "c", "feat: café\n\nAgentMesh-Agent: a-1");
+    r.ok(&["task", "done", "task-1", "--agent", "a-1"]);
+
+    r.ok(&["task", "new", "Keys", "--paths", "keys"]);
+    r.ok(&["task", "claim", "task-2", "--agent", "b-1"]);
+    commit_file(&r.worktree("task-2"), "keys/clé.pem", "k", "feat: key\n\nAgentMesh-Agent: b-1");
+    let e = r.err(&["task", "done", "task-2", "--agent", "b-1"]);
+    assert!(e.contains("deny_paths") && e.contains("keys/clé.pem"), "{e}");
+}

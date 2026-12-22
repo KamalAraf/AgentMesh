@@ -26,9 +26,16 @@ impl Repo {
     }
 }
 
+/// git with paths printed as they are: quoted non-ASCII paths would escape scope and deny_paths checks.
+pub fn git_cmd() -> Command {
+    let mut c = Command::new("git");
+    c.args(["-c", "core.quotePath=false"]);
+    c
+}
+
 /// Runs git and returns stdout without trailing whitespace.
 pub fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").args(args).current_dir(cwd).output().map_err(|e| format!("cannot run git: {e}"))?;
+    let out = git_cmd().args(args).current_dir(cwd).output().map_err(|e| format!("cannot run git: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

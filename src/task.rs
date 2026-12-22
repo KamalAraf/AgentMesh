@@ -329,7 +329,7 @@ pub fn base_behind(repo: &Repo, task: &Task, base: &str) -> Option<u64> {
 
 /// Files that conflict when merging `branch` into `base`; None if clean or merge-tree is unavailable.
 fn base_conflicts(repo: &Repo, base: &str, branch: &str) -> Option<Vec<String>> {
-    let out = std::process::Command::new("git")
+    let out = repo::git_cmd()
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch])
         .current_dir(&repo.root)
         .output()

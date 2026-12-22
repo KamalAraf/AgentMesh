@@ -5,7 +5,6 @@ use crate::repo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 pub const PREVIEW_REF: &str = "refs/agentmesh/preview";
 
@@ -86,7 +85,7 @@ pub fn set_preview(root: &Path, commit: &str) -> Result<(), String> {
 
 /// `git merge-tree --write-tree`: Ok(tree) if clean, Err(conflicting files) otherwise.
 fn merge_tree(root: &Path, ours: &str, theirs: &str) -> Result<Result<String, Vec<String>>, String> {
-    let out = Command::new("git")
+    let out = repo::git_cmd()
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs])
         .current_dir(root)
         .output()
