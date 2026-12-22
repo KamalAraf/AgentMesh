@@ -53,25 +53,26 @@ fn resolve_conflict(r: &TestRepo, original: &str, resolve: &str, agent: &str) {
 }
 
 #[test]
-fn changes_review_waits_when_assignee_has_an_active_task() {
+fn changes_review_blocks_when_assignee_has_an_active_task() {
     let r = setup("busy-review");
     let reviewed = implement(&r, "Review me", "src", "a-1", "src/review.rs", "review\n");
     let busy = r.json(&["task", "new", "Active", "--paths", "docs"])["task"]["id"].as_str().unwrap().to_string();
     r.ok(&["task", "claim", &busy, "--agent", "a-1"]);
 
-    r.ok(&["review", &reviewed, "changes", "please", "add", "a", "test", "--agent", "r-1"]);
+    r.ok(&["review", &reviewed, "changes", "add", "a", "test", "--agent", "r-1"]);
 
-    assert_eq!(r.json(&["task", "show", &reviewed])["task"]["state"], "waiting_review");
+    let t = r.json(&["task", "show", &reviewed])["task"].clone();
+    assert_eq!(t["state"], "blocked");
+    assert_eq!(t["reason"], "changes requested: add a test");
     let inbox = r.json(&["inbox", "a-1", "--limit", "50"]);
+    let expected = format!("{reviewed} needs changes: add a test. Finish {busy} first, then retry {reviewed}.");
     assert!(
-        inbox["messages"].as_array().unwrap().iter().any(|m| {
-            m["kind"] == "system"
-                && m["body"]["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(&busy) && text.contains("address this review when free"))
-        }),
+        inbox["messages"].as_array().unwrap().iter().any(|m| m["kind"] == "system" && m["body"]["text"] == expected),
         "{inbox}"
     );
+    r.ok(&["task", "cancel", &busy, "--yes"]);
+    r.ok(&["task", "retry", &reviewed, "--agent", "a-1"]);
+    assert_eq!(r.json(&["task", "show", &reviewed])["task"]["state"], "running");
 }
 
 #[test]

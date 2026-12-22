@@ -5,7 +5,7 @@ use super::tasks::{branch_moved, get, record};
 use super::{ApiError, Res, Shared, State, Who, err, workers};
 use crate::merge::{self, Preview, Simulation, Step};
 use crate::model::{SYSTEM, USER};
-use crate::task::{self, APPROVED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
+use crate::task::{self, APPROVED, BLOCKED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -137,12 +137,14 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let (state, verb) = if verdict == "approve" {
         (APPROVED, "approved")
     } else if busy.is_some() {
-        (WAITING_REVIEW, "needs changes")
+        // One running task per agent: it waits blocked, `retry` resumes it.
+        t.reason = Some(format!("changes requested: {note}"));
+        (BLOCKED, "needs changes")
     } else {
         (RUNNING, "needs changes")
     };
     t.state = state.into();
-    if t.state == RUNNING {
+    if t.state != APPROVED {
         t.head = None;
     }
     let text = format!("{} {verb} by {}: {note}", t.id, who.name());
@@ -152,8 +154,9 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             e.room = Some(t.id.clone());
             e.to = vec![assignee.clone()];
             e.body = json!({"text": format!(
-                "{} needs changes from review: {note}. You already have {} ({}); address this review when free",
-                t.id, busy.id, busy.state
+                "{id} needs changes: {note}. Finish {} first, then retry {id}.",
+                busy.id,
+                id = t.id
             )});
         })
         .map_err(super::io_err)?;
