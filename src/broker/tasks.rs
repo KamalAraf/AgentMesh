@@ -658,6 +658,7 @@ pub(super) fn running(st: &State) -> Vec<Task> {
 
 /// `stop --force`: running tasks become blocked, worktree and lease untouched.
 pub(super) fn block_all_running(st: &mut State, shared: &Shared, reason: &str) -> Result<(), ApiError> {
+    workers::stop_all(shared, st);
     for mut t in running(st) {
         t.state = BLOCKED.into();
         t.reason = Some(reason.to_string());

@@ -265,6 +265,20 @@ pub(super) fn queue(shared: &Shared, node: &str, mut job: Value) {
     shared.nodes_cv.notify_all();
 }
 
+/// Before the hub exits: wait up to `max` for the online nodes to acknowledge their queued jobs.
+pub(super) fn wait_acked(shared: &Shared, max: Duration) {
+    let deadline = Instant::now() + max;
+    let mut n = lock(shared);
+    while n.live.values().any(|l| !l.jobs.is_empty() && l.last_seen.elapsed() < LOST_AFTER) {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let slice = (deadline - now).min(Duration::from_millis(100));
+        n = shared.nodes_cv.wait_timeout(n, slice).unwrap_or_else(|p| p.into_inner()).0;
+    }
+}
+
 /// `node_poll`: records the node's info and returns its queued jobs, waiting up to `wait_s`.
 /// A job stays queued, and is sent again, until a poll lists its id in `acked`: a dropped
 /// connection does not lose it. Nodes that send no `acked` get each job once.

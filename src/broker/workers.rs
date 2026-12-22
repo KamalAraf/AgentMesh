@@ -476,6 +476,33 @@ pub(super) fn terminate<'a>(
     Ok(st)
 }
 
+/// `stop --force`, just before the broker exits: kill every worker tree and send kill orders to
+/// nodes, then wait (bounded) for both. On Unix and on nodes nothing else would stop them.
+pub(super) fn stop_all(shared: &Shared, st: &mut State) {
+    let all: Vec<(String, Worker)> = st.workers.drain().collect();
+    let mut remote = false;
+    for (id, w) in &all {
+        match (&w.job, &w.node) {
+            (Some(job), _) => job.terminate(),
+            (None, Some(n)) => {
+                nodes::queue(shared, n, json!({"kind": "kill", "task": id}));
+                remote = true;
+            }
+            _ => {}
+        }
+    }
+    for (id, w) in &all {
+        if let Some(job) = &w.job
+            && let Err(m) = wait_gone(job, id)
+        {
+            eprintln!("{m}");
+        }
+    }
+    if remote {
+        nodes::wait_acked(shared, Duration::from_secs(3));
+    }
+}
+
 /// Waits up to 2 s for a terminated tree to have no live process.
 fn wait_gone(job: &Job, id: &str) -> Result<(), String> {
     for _ in 0..20 {

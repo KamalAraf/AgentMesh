@@ -130,6 +130,19 @@ fn timeout_and_cancel_kill_the_whole_worker() {
     assert!(t["reason"].as_str().unwrap().contains("not found"), "{t}");
 }
 
+#[test]
+fn stop_force_kills_the_workers() {
+    let r = setup("stopforce", &format!("[agents.slow-1]\nworker = {}\n", sleep_worker(60)));
+    r.ok(&["add", "slow-1", "--provider", "x"]);
+    r.ok(&["task", "new", "Slow", "--paths", "src"]);
+    let pid = worker_pid(&r.json(&["task", "claim", "task-1", "--agent", "slow-1"]));
+    assert!(pid_alive(&pid));
+    r.ok(&["stop", "--force"]);
+    assert!(!pid_alive(&pid), "worker survived stop --force");
+    r.start();
+    assert_eq!(state(&r, "task-1")["state"], "blocked");
+}
+
 /// Kills the broker without `stop`, like a crash.
 fn kill_broker(r: &TestRepo) {
     let pid = r.json(&["status"])["pid"].as_u64().unwrap().to_string();
