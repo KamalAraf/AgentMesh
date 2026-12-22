@@ -29,7 +29,7 @@ A role (`reviewer`, `tester`…) is a label the user creates; an agent has at mo
    ```
    git -C <worktree> commit -m "feat(net): add retries" -m "AgentMesh-Agent: <your-id>"
    ```
-6. `done` verifies a clean worktree, ≥1 commit, scope, identity, no co-authors, no secret files; on failure it says what to fix.
+6. `done` verifies a clean worktree, ≥1 commit, scope, identity, no co-authors, no secret files; on failure it says what to fix. Commits after done are not merged: run done again (the task goes back to review).
 7. While waiting for review, review others' `waiting_review` tasks or claim the next one.
 8. If review requests changes, the task comes back running with the note in your inbox; if you already hold another task it comes back blocked with the note as reason: `retry` it when free.
 
@@ -46,9 +46,8 @@ When asked in chat, or after an important step: read `mesh_summary` and `mesh_in
 
 ## Reviewing someone else's task
 
-1. `mesh_task show`: note `fork_point` and `branch`.
-2. `git -C <repo-root> diff <fork_point> mesh/task-N`; run the tests in the task worktree without changing it.
-3. `mesh_review` `approve` or `changes` with a `note`: what you checked and ran; for changes, what to fix.
+1. `mesh_task diff` (CLI: `agentmesh task diff task-N`): the changed files and the `git diff` command that shows them. Run the tests in the task worktree without changing it.
+2. `mesh_review` `approve` or `changes` with a `note`: what you checked and ran; for changes, what to fix.
 
 Never review your own task; leave a task with an assigned reviewer to them.
 
@@ -87,6 +86,8 @@ They come from the base branch moving. `merge preview` creates a resolve task on
 | `worker_alive` | the task's headless worker is still running | retry shortly; if it persists, tell the user |
 | `draining` | the broker is shutting down | finish current work; claim nothing |
 | `no_worker` | that CLI is not installed or configured | choose another `provider` |
+
+A write interrupted by a lost connection is not retried and may have been applied: `mesh_task show` before repeating it.
 
 ## Without MCP tools
 

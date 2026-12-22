@@ -48,7 +48,7 @@ Usage: agentmesh <command> [options]
                                        the turn only if there are new mentions
 
   task new <title> --paths a,b [--depends task-1,task-2] [--done-when T] [--reviewer ID] [--role R]
-  task list | show <task>
+  task list | show|diff <task>         diff: the task's changes, for review
   task claim|done|retry <task> --agent ID     claim, hand in or resume a task
   task block <task> <reason> [--agent ID]     stop the work (then retry or release)
   task release <task> [--agent ID | --force [--yes]]
@@ -463,7 +463,10 @@ mod tests {
         assert_eq!(e, "task: unknown option --path (did you mean --paths?)");
         assert!(Args::parse("say", &["--bogus".into()]).err().unwrap().ends_with("--bogus"));
         assert!(usage_of("task", Some("new")).starts_with("  task new <title> --paths"));
-        assert_eq!(usage_of("task", Some("show")), "  task list | show <task>");
+        assert_eq!(
+            usage_of("task", Some("diff")),
+            "  task list | show|diff <task>         diff: the task's changes, for review"
+        );
         let stop = usage_of("stop", None);
         assert!(stop.starts_with("  stop [--drain") && stop.ends_with("stop the broker"), "{stop}");
         assert_eq!(usage_of("task", Some("nope")).lines().filter(|l| l.starts_with("  task")).count(), 8);

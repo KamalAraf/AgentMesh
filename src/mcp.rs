@@ -93,7 +93,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_task",
-            "description": "Tasks. list; show; new (title, paths); claim (open task -> your worktree+branch); done (committed work -> review); block (reason); retry (resume your blocked task); release (give up your blocked task); spawn (hand an open or your task to a new headless agent). One active task per agent.",
+            "description": "Tasks. list; show; diff (the task's changes, for review); new (title, paths); claim (open task -> your worktree+branch); done (committed work -> review); block (reason); retry (resume your blocked task); release (give up your blocked task); spawn (hand an open or your task to a new headless agent). One active task per agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -114,7 +114,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_review",
-            "description": "Review another agent's task in waiting_review (never your own): git diff <fork_point> mesh/task-N, run the tests. approve: ready to merge; changes: back to the assignee.",
+            "description": "Review another agent's task in waiting_review (never your own): read mesh_task diff, run the tests. approve: ready to merge; changes: back to the assignee.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
