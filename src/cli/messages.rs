@@ -65,8 +65,8 @@ fn inbox_hook(repo: &Repo, agent: &str) -> Result<(), Fail> {
             return Ok(());
         }
         let reason = format!(
-            "You have new messages in AgentMesh. Read them and reply with mesh_say (reply_to = message id) before finishing:
-{}",
+            "New AgentMesh messages (already marked read). Reply with mesh_say reply_to=<id> only to those that ask \
+you something or need action, then end the turn:\n{}",
             mcp::format_messages(&peek, agent)
         );
         if write_out(&format!("{}\n", json!({"decision": "block", "reason": reason}))).is_ok() {
