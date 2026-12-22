@@ -71,6 +71,36 @@ fn cancelled_dependency_is_rejected_and_announced() {
     assert_eq!(notice["to"][0], "a-1");
 }
 
+/// git with `input` on stdin; returns stdout.
+fn git_stdin(dir: &std::path::Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c =
+        Command::new("git").args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn failed_worktree_checkout_leaves_no_branch_behind() {
+    let r = setup("fix-wt-branch");
+    r.ok(&["task", "new", "Src", "--paths", "src"]);
+    // A base commit that git refuses to check out (x/.git), built with plumbing.
+    let blob = git_stdin(&r.dir, &["hash-object", "-w", "--stdin"], "hi\n");
+    let sub = git_stdin(&r.dir, &["mktree"], &format!("100644 blob {blob}\t.git\n"));
+    let entries = format!("{}\n040000 tree {sub}\tx\n", git(&r.dir, &["ls-tree", "HEAD"]));
+    let root = git_stdin(&r.dir, &["mktree"], &entries);
+    let bad = git(&r.dir, &["commit-tree", &root, "-p", "HEAD", "-m", "bad"]);
+    git(&r.dir, &["reset", "-q", "--soft", &bad]);
+
+    let e = r.err(&["task", "claim", "task-1", "--agent", "a-1"]);
+    assert!(e.contains("creating the worktree failed"), "{e}");
+    assert!(git(&r.dir, &["branch", "--list", "mesh/task-1"]).is_empty(), "branch left behind");
+    // Base repaired: the claim works again.
+    git(&r.dir, &["commit", "-q", "-m", "fix"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "a-1"]);
+}
+
 #[test]
 fn non_ascii_paths_are_checked_as_written() {
     let r = setup("fix-unicode");

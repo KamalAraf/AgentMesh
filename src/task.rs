@@ -167,8 +167,12 @@ pub fn ensure_worktree(repo: &Repo, task: &Task, base: &str) -> Result<Worktree,
     if path.exists() {
         return Err(format!("{} already exists: move or delete it and retry", path.display()));
     }
-    repo::git(&repo.root, &["worktree", "add", "-b", &branch, &git_path(&path), &fork_point])
-        .map_err(|e| format!("creating the worktree failed: {e}"))?;
+    repo::git(&repo.root, &["worktree", "add", "-b", &branch, &git_path(&path), &fork_point]).map_err(|e| {
+        // A failed checkout leaves the new branch behind and every later claim would refuse it:
+        // delete it, only if it still points at the fork point.
+        let _ = repo::git(&repo.root, &["update-ref", "-d", &format!("refs/heads/{branch}"), &fork_point]);
+        format!("creating the worktree failed: {e}")
+    })?;
     Ok(Worktree { path, branch, fork_point })
 }
 
