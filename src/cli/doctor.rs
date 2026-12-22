@@ -1,24 +1,30 @@
 //! `doctor`: read-only diagnostics, one line per item with the command that fixes it.
 
-use super::{Args, Fail};
+use super::{Args, Fail, setup};
 use crate::client::{Client, ClientError, Ident};
 use crate::repo::{self, Repo};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct Check {
-    name: &'static str,
+    name: String,
     ok: bool,
+    /// Not applicable yet (for example before the first `start`): counts as ok.
+    skipped: bool,
     detail: String,
     fix: String,
 }
 
-fn ok(name: &'static str, detail: impl Into<String>) -> Check {
-    Check { name, ok: true, detail: detail.into(), fix: String::new() }
+fn ok(name: impl Into<String>, detail: impl Into<String>) -> Check {
+    Check { name: name.into(), ok: true, skipped: false, detail: detail.into(), fix: String::new() }
 }
 
-fn bad(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Check {
-    Check { name, ok: false, detail: detail.into(), fix: fix.into() }
+fn skip(name: &str, detail: &str) -> Check {
+    Check { skipped: true, ..ok(name, detail) }
+}
+
+fn bad(name: impl Into<String>, detail: impl Into<String>, fix: impl Into<String>) -> Check {
+    Check { name: name.into(), ok: false, skipped: false, detail: detail.into(), fix: fix.into() }
 }
 
 pub(super) fn run(a: &Args) -> Result<(), Fail> {
@@ -35,12 +41,16 @@ pub(super) fn run(a: &Args) -> Result<(), Fail> {
     checks.extend(plugins());
     let all_ok = checks.iter().all(|c| c.ok);
     if a.has("json") {
-        let items: Vec<Value> =
-            checks.iter().map(|c| json!({"name": c.name, "ok": c.ok, "detail": c.detail, "fix": c.fix})).collect();
+        let items: Vec<Value> = checks
+            .iter()
+            .map(|c| json!({"name": c.name, "ok": c.ok, "skipped": c.skipped, "detail": c.detail, "fix": c.fix}))
+            .collect();
         println!("{}", json!({"ok": all_ok, "checks": items}));
     } else {
         for c in &checks {
-            if c.ok {
+            if c.skipped {
+                println!("SKIP  {}: {}", c.name, c.detail);
+            } else if c.ok {
                 println!("OK    {}: {}", c.name, c.detail);
             } else {
                 println!("FAIL  {}: {}\n      fix: {}", c.name, c.detail, c.fix);
@@ -101,10 +111,11 @@ fn repo_checks(r: &Repo, checks: &mut Vec<Check>) {
     // `git check-ignore` exits 1 when the file is not ignored: repo::git turns that into Err.
     checks.push(match repo::git(&r.root, &["check-ignore", "-q", ".agentmesh/tokens.json"]) {
         Ok(_) => ok("tokens", ".agentmesh/tokens.json is ignored by git"),
+        Err(_) if !r.dir.exists() => skip("tokens", "created by agentmesh start"),
         Err(_) => bad(
             "tokens",
             ".agentmesh/tokens.json is visible to git",
-            "agentmesh start (adds the .gitignore lines); if already committed: git rm --cached .agentmesh/tokens.json",
+            "agentmesh start (adds the ignore lines); if already committed: git rm --cached .agentmesh/tokens.json",
         ),
     });
     let cfg = crate::worker::config_path(r);
@@ -139,13 +150,8 @@ fn nodes(v: &Value) -> Vec<Check> {
 fn worktrees(r: &Repo, tasks: Option<&Value>) -> Check {
     let dir = r.dir.join("worktrees");
     let Ok(entries) = std::fs::read_dir(&dir) else { return ok("worktrees", "none") };
-    let Some(tasks) = tasks else {
-        return bad(
-            "worktrees",
-            "cannot tell which belong to active tasks: broker not running",
-            "agentmesh start --background",
-        );
-    };
+    // Without the broker there is no task list: its own line already says how to start it.
+    let Some(tasks) = tasks else { return skip("worktrees", "broker not running") };
     let active: Vec<&str> = tasks["tasks"]
         .as_array()
         .into_iter()
@@ -189,20 +195,20 @@ fn installed_exe() -> Check {
     }
 }
 
+/// One line per supported CLI that is installed (same test as `setup all`).
 fn plugins() -> Vec<Check> {
-    let data = crate::sys::data_dir().unwrap_or_default().join("plugins");
-    let opencode = crate::sys::home().unwrap_or_default().join(".config/opencode");
-    let has = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| t.contains("agentmesh"));
-    [
-        ("plugin claude", has(&data.join("claude/agentmesh/.mcp.json")), "agentmesh setup claude"),
-        ("plugin copilot", has(&data.join("copilot/agentmesh/mcp.json")), "agentmesh setup copilot"),
-        (
-            "plugin opencode",
-            has(&opencode.join("opencode.json")) || has(&opencode.join("opencode.jsonc")),
-            "agentmesh setup opencode",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, present, fix)| if present { ok(name, "configured") } else { bad(name, "not configured", fix) })
-    .collect()
+    let (home, data) = (crate::sys::home().unwrap_or_default(), crate::sys::data_dir().unwrap_or_default());
+    let has = |p: &PathBuf| std::fs::read_to_string(p).is_ok_and(|t| t.contains("agentmesh"));
+    setup::TARGETS
+        .iter()
+        .filter(|t| setup::installed(t, &home))
+        .map(|t| {
+            let name = format!("plugin {t}");
+            if setup::config_files(t, &home, &data).iter().any(has) {
+                ok(name, "configured")
+            } else {
+                bad(name, "not configured", format!("agentmesh setup {t}"))
+            }
+        })
+        .collect()
 }

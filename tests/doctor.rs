@@ -73,7 +73,6 @@ fn doctor_reports_problems_with_a_fix_and_changes_nothing() {
     assert_eq!(check(&v, "broker")["fix"], "agentmesh start --background");
     assert_eq!(check(&v, "tokens")["ok"], false, "the .gitignore does not cover .agentmesh/");
     assert_eq!(check(&v, "installed exe")["fix"], "agentmesh setup all");
-    assert_eq!(check(&v, "plugin claude")["fix"], "agentmesh setup claude");
     for c in v["checks"].as_array().unwrap() {
         assert!(c["ok"] == true || !c["fix"].as_str().unwrap().is_empty(), "every problem has a fix: {c}");
     }
@@ -123,4 +122,25 @@ fn doctor_is_ok_on_a_healthy_setup_and_finds_leftover_worktrees() {
     let text = Command::new(EXE).arg("doctor").current_dir(&r.dir).env("LOCALAPPDATA", &home).output().unwrap();
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("OK    git:") && text.contains("FAIL  worktrees:") && text.contains("fix: git worktree"));
+
+    // After stop only the broker line fails: the worktrees cannot be judged without it.
+    r.ok(&["stop"]);
+    let (_, v) = doctor(&r, &home);
+    assert_eq!(
+        (&check(&v, "worktrees")["ok"], &check(&v, "worktrees")["skipped"]),
+        (&Value::Bool(true), &Value::Bool(true))
+    );
+}
+
+#[test]
+fn doctor_skips_what_start_creates_and_checks_only_installed_clis() {
+    let r = TestRepo::new("doctor-first", false);
+    let home = std::env::temp_dir().join(format!("agentmesh-it-{}-doctor-first-home", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join(".gemini")).unwrap();
+    let (_, v) = doctor(&r, &home);
+    assert_eq!(check(&v, "tokens")["skipped"], true, "{v}");
+    assert_eq!(check(&v, "plugin gemini")["fix"], "agentmesh setup gemini");
+    assert!(v["checks"].as_array().unwrap().iter().all(|c| c["name"] != "plugin kiro"), "kiro is not installed: {v}");
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -34,7 +34,7 @@ Usage: agentmesh <command> [options]
                                         manage agent roles
   summary [--json]                     project summary: situation written by agents, and status
                                        (with the broker stopped, reads .agentmesh/AgentMesh-summary.md)
-  add <agent-id> --provider <claude|copilot|opencode|...> [--json]
+  add <agent-id> --provider <cli> [--json]
                                        register an agent and generate its token
   mcp [--agent <id> | --provider <cli>] [--repo <path>]
                                        MCP stdio server (started by the AI client, not the user);
@@ -55,8 +55,9 @@ Usage: agentmesh <command> [options]
                                        free the lease (the user with --force)
   task spawn <task> [--to <cli>[@node|@auto]] [--note T] [--yes]
                                        hand the task to a new headless agent of the CLI (claude,
-                                       copilot, opencode) that restarts from its worktree; @node runs
-                                       it on that device, @auto on the least busy one
+                                       copilot, opencode, gemini, qwen, codex or [providers.<cli>])
+                                       that restarts from its worktree; @node runs it on that
+                                       device, @auto on the least busy one
   task cancel <task>                   cancel the task (the user only)
   task paths <task> [--add a,b] [--rm a]
                                        change the files of the task (the user only)

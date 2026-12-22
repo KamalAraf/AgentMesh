@@ -60,7 +60,8 @@ const MCP_JSON: &[(&str, &str, &str)] = &[
     ("kiro", ".kiro/settings/mcp.json", include_str!("../../AgentWorkers/Plugin/Kiro/mcp.json")),
     ("droid", ".factory/mcp.json", include_str!("../../AgentWorkers/Plugin/Factory-Droid/mcp.json")),
 ];
-const TARGETS: &[&str] = &["claude", "copilot", "opencode", "gemini", "qwen", "codex", "cursor", "kiro", "droid"];
+pub(super) const TARGETS: &[&str] =
+    &["claude", "copilot", "opencode", "gemini", "qwen", "codex", "cursor", "kiro", "droid"];
 
 /// `setup <cli|all|none>`: install the executable, then the plugin or MCP config in the user's CLIs.
 pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
@@ -85,12 +86,7 @@ pub(super) fn setup(target: Option<&str>) -> Result<(), String> {
     let base = data_dir()?.join("plugins");
     let mut failed = Vec::new();
     for t in targets {
-        // With `all`, only installed CLIs: by their config folder, or the program for plugin CLIs.
-        let missing = match config_root(t) {
-            Some(r) => !home.join(r).exists(),
-            None => matches!(t, "claude" | "copilot") && crate::worker::resolve_program(t).is_err(),
-        };
-        if all && missing {
+        if all && !installed(t, &home) {
             continue;
         }
         let result = match t {
@@ -130,7 +126,29 @@ and the broker restarts by itself when needed."
     if failed.is_empty() { Ok(()) } else { Err(format!("setup failed for: {}", failed.join(", "))) }
 }
 
-/// Home subfolder that exists only if the CLI is installed; None: always set up.
+/// Is the CLI installed? By its config folder, or by its program for the others.
+pub(super) fn installed(target: &str, home: &Path) -> bool {
+    match config_root(target) {
+        Some(r) => home.join(r).exists(),
+        None => crate::worker::resolve_program(target).is_ok(),
+    }
+}
+
+/// Files of which one names agentmesh once `setup <target>` ran.
+pub(super) fn config_files(target: &str, home: &Path, data: &Path) -> Vec<PathBuf> {
+    let plugins = data.join("plugins");
+    match target {
+        "claude" => vec![plugins.join("claude/agentmesh/.mcp.json")],
+        "copilot" => vec![plugins.join("copilot/agentmesh/mcp.json")],
+        "opencode" => ["opencode.json", "opencode.jsonc"].map(|f| home.join(".config/opencode").join(f)).to_vec(),
+        "gemini" => vec![home.join(".gemini/settings.json")],
+        "qwen" => vec![home.join(".qwen/settings.json")],
+        "codex" => vec![home.join(".codex/config.toml")],
+        _ => MCP_JSON.iter().filter(|(t, ..)| *t == target).map(|(_, f, _)| home.join(f)).collect(),
+    }
+}
+
+/// Home subfolder that exists only if the CLI is installed; None: look for its program.
 fn config_root(target: &str) -> Option<&'static str> {
     match target {
         "gemini" => Some(".gemini"),
