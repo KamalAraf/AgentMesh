@@ -131,6 +131,25 @@ fn mentions_streams_receipts_and_dedup() {
 }
 
 #[test]
+fn logs_prints_the_newest_worker_log_of_the_task() {
+    let r = TestRepo::new("logs", true);
+    let logs = r.dir.join(".agentmesh/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    for (file, text) in [("task-1-5.log", "first run"), ("task-10-7.log", "other task"), ("task-1-9.log", "second run")]
+    {
+        std::fs::write(logs.join(file), text).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = r.run(&["logs", "task-1"]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "second run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("older runs:") && err.contains("task-1-5.log") && !err.contains("task-10"), "{err}");
+    let e = r.err(&["logs", "task-2"]);
+    assert!(e.contains("no worker log for task-2"), "{e}");
+}
+
+#[test]
 fn role_cli_manages_role_files_and_assignments() {
     let r = TestRepo::new("roles", true);
     r.start();

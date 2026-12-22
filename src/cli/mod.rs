@@ -3,6 +3,7 @@
 mod broker;
 mod doctor;
 pub(crate) use broker::start_detached;
+mod logs;
 mod merge;
 mod messages;
 mod node;
@@ -59,6 +60,7 @@ Usage: agentmesh <command> [options]
   task cancel <task>                   cancel the task (the user only)
   task paths <task> [--add a,b] [--rm a]
                                        change the files of the task (the user only)
+  logs <task> [--follow]               headless worker log of the task's newest run
   review <task> approve|changes <note> [--agent ID]
                                        review verdict (reviewer different from the assignee)
   merge preview                        simulate the cumulative merge of the approved tasks
@@ -131,6 +133,7 @@ fn flags_of(cmd: &str) -> Option<&'static [&'static str]> {
         "review" => &["agent", "json"],
         "node" => &["name", "token", "json"],
         "merge" => &["yes", "json"],
+        "logs" => &["follow"],
         "help" | "-h" | "--help" | "version" | "--version" | "-V" | "__broker" | "chat" | "setup" => &[],
         _ => return None,
     };
@@ -345,6 +348,7 @@ fn dispatch(cmd: &str, a: &Args) -> Result<(), Fail> {
         "review" => merge::review(&find_repo()?, a),
         "merge" => merge::merge(&find_repo()?, a),
         "node" => node::run(&find_repo()?, a),
+        "logs" => logs::run(&find_repo()?, a),
         "mcp" => {
             // Clients start plugin servers in the plugin folder; Claude Code names the project in CLAUDE_PROJECT_DIR.
             // Only for Claude: other CLIs started from a Claude Code terminal inherit the variable.
