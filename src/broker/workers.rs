@@ -294,10 +294,13 @@ fn hand_to_helper(shared: &Arc<Shared>, t: &Task, to: &str, why: &str, note: &st
             return Err(err("draining", "shutdown in progress (stop --drain): no new agents"));
         }
         let (id, _, _) = admin::auto_id(&mut st, shared, provider, true)?;
-        st.spawned.insert(id.clone());
-        if let Some(n) = node {
-            st.placement.insert(id.clone(), n);
-        }
+        // A reused helper id spawned locally loses its old node placement (see note_event).
+        let body = json!({"action": "helper", "agent": id, "node": node});
+        st.append(shared, "agent", crate::model::SYSTEM, |e| {
+            e.room = Some(crate::model::GENERAL.into());
+            e.body = body;
+        })
+        .map_err(super::io_err)?;
         // The helper is created with the task's role: the claim requires it and the prompt cites its rules.
         if let Some(r) = t.role.as_deref().filter(|r| roles::exists(shared, r)) {
             roles::record(&mut st, shared, crate::model::SYSTEM, &id, Some(r))?;
@@ -390,6 +393,31 @@ pub(super) fn auto_claim(shared: &Arc<Shared>) {
             }
         }
     });
+}
+
+/// At startup: a task left running by a worker of the previous broker has no supervisor anymore.
+/// It is blocked; a worker still alive on a node gets a kill order when the node polls.
+// shortcut: on Unix a local worker of a crashed broker survives (no Job Object); its pid is not persisted.
+pub(super) fn reconcile(shared: &Arc<Shared>) {
+    let stranded: Vec<(String, String, Option<String>)> = {
+        let st = State::lock(shared);
+        st.tasks
+            .values()
+            .filter(|t| t.state == RUNNING)
+            .filter_map(|t| Some((t.id.clone(), t.assignee.clone()?)))
+            .filter(|(_, a)| st.spawned.contains(a) || matches!(worker::agent_config(&shared.repo, a), Ok(Some(_))))
+            .map(|(id, a)| {
+                let node = st.placement.get(&a).cloned();
+                (id, a, node)
+            })
+            .collect()
+    };
+    for (id, agent, node) in stranded {
+        if let Some(n) = node {
+            nodes::queue(shared, &n, json!({"kind": "kill", "task": id}));
+        }
+        tasks::block_by_system(shared, &id, &agent, "broker restarted while the worker ran: retry");
+    }
 }
 
 /// Terminate the task's worker tree (if any) and check that the job is empty. A worker on a node

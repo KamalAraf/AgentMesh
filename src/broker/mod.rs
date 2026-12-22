@@ -214,6 +214,25 @@ impl State {
         {
             agent.role = env.body["role"].as_str().map(String::from);
         }
+        // Helpers and their node survive a restart: a retry or a changes review restarts their worker.
+        if env.kind == "agent"
+            && let Some(id) = env.body["agent"].as_str()
+        {
+            match env.body["action"].as_str() {
+                Some("helper") => {
+                    self.spawned.insert(id.to_string());
+                    match env.body["node"].as_str() {
+                        Some(n) => self.placement.insert(id.to_string(), n.to_string()),
+                        None => self.placement.remove(id),
+                    };
+                }
+                Some("interactive") => {
+                    self.spawned.remove(id);
+                    self.placement.remove(id);
+                }
+                _ => {}
+            }
+        }
         if let Some(r) = &env.client_ref {
             let key = (env.from.clone(), r.clone());
             if self.dedup.insert(key.clone(), env.seq).is_none() {
@@ -343,6 +362,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
         }
         st.save_snapshot(&repo);
     }
+    workers::reconcile(&shared);
     // A summary open in an editor must not stop the broker: logged, retried on the next event.
     if let Err(e) = summary::flush(&shared, true) {
         eprintln!("summary write failed: {e}");

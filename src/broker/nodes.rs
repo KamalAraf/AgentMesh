@@ -246,7 +246,14 @@ pub(super) fn run_on(
 
 pub(super) fn queue(shared: &Shared, node: &str, job: Value) {
     let mut n = lock(shared);
-    if let Some(l) = n.live.get_mut(node) {
+    if n.tokens.contains_key(node) {
+        // A node not seen since the hub started gets the job on its first poll; it is not online yet.
+        let unseen = Instant::now().checked_sub(LOST_AFTER).unwrap_or_else(Instant::now);
+        let l = n.live.entry(node.to_string()).or_insert_with(|| Live {
+            info: Value::Null,
+            last_seen: unseen,
+            jobs: VecDeque::new(),
+        });
         l.jobs.push_back(job);
     }
     shared.nodes_cv.notify_all();

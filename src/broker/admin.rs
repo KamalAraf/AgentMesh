@@ -168,7 +168,14 @@ pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
     let mut st = State::lock(shared);
     let (id, token, created) = auto_id(&mut st, shared, provider, false)?;
     // The id goes to an interactive session: it is no longer a helper with a worker.
-    st.spawned.remove(&id);
+    if st.spawned.contains(&id) {
+        let a = id.clone();
+        st.append(shared, "agent", SYSTEM, |e| {
+            e.room = Some(GENERAL.into());
+            e.body = json!({"action": "interactive", "agent": a});
+        })
+        .map_err(io_err)?;
+    }
     Ok(json!({"agent": id, "token": token, "created": created}))
 }
 

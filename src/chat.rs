@@ -91,6 +91,11 @@ pub fn render(e: &Value, style: &Style) -> Option<String> {
                 "added" => format!("registered ({})", e["body"]["provider"].as_str().unwrap_or("")),
                 "connected" => "connected".to_string(),
                 "disconnected" => "disconnected".to_string(),
+                "helper" => match e["body"]["node"].as_str() {
+                    Some(n) => format!("is a headless helper on node {n}"),
+                    None => "is a headless helper".to_string(),
+                },
+                "interactive" => "is an interactive session".to_string(),
                 "role" => match e["body"]["role"].as_str() {
                     Some(role) => format!("took the role [{role}]"),
                     None => "no longer has a role".to_string(),

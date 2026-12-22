@@ -164,6 +164,25 @@ fn a_late_exit_of_an_earlier_run_leaves_the_retried_task_alone() {
 }
 
 #[test]
+fn a_helper_id_reused_locally_leaves_its_old_node() {
+    let port = free_port();
+    let r = hub("nodes-reuse", port);
+    let token = r.json(&["node", "add", "n1"])["token"].as_str().unwrap().to_string();
+    fake_poll(port, &token, json!({"acked": []}));
+    r.ok(&["task", "new", "A", "--paths", "src"]);
+    assert_eq!(r.json(&["task", "spawn", "task-1", "--to", "git@n1", "--yes"])["agent"], "git-1");
+    r.ok(&["task", "cancel", "task-1", "--yes"]);
+    // After a restart (it also drops the id's reservation) git-1 is still known as a helper.
+    r.ok(&["stop"]);
+    r.start();
+    r.ok(&["task", "new", "B", "--paths", "docs"]);
+    let v = r.json(&["task", "spawn", "task-2", "--to", "git"]);
+    assert_eq!(v["agent"], "git-1", "{v}");
+    let v = v.to_string();
+    assert!(v.contains("worker of git-1 started") && !v.contains("queued on node"), "{v}");
+}
+
+#[test]
 fn the_hub_accepts_only_authenticated_nodes_acting_as_their_helpers() {
     let port = free_port();
     let r = hub("nodes-auth", port);

@@ -130,6 +130,48 @@ fn timeout_and_cancel_kill_the_whole_worker() {
     assert!(t["reason"].as_str().unwrap().contains("not found"), "{t}");
 }
 
+/// Kills the broker without `stop`, like a crash.
+fn kill_broker(r: &TestRepo) {
+    let pid = r.json(&["status"])["pid"].as_u64().unwrap().to_string();
+    let killed = if cfg!(windows) {
+        std::process::Command::new("taskkill").args(["/F", "/PID", &pid]).output()
+    } else {
+        std::process::Command::new("kill").args(["-9", &pid]).output()
+    };
+    assert!(killed.unwrap().status.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pid_alive(&pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_broker_restart_blocks_the_tasks_its_workers_were_running() {
+    let sleep = sleep_worker(60);
+    let r = setup("restart", &format!("[agents.slow-1]\nworker = {sleep}\n\n[providers.beta]\nworker = {sleep}\n"));
+    r.ok(&["add", "slow-1", "--provider", "x"]);
+    r.ok(&["add", "mcp-1", "--provider", "x"]);
+    r.ok(&["task", "new", "A", "--paths", "src"]);
+    r.ok(&["task", "new", "B", "--paths", "docs"]);
+    r.ok(&["task", "new", "C", "--paths", "lib"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "slow-1"]);
+    assert_eq!(r.json(&["task", "spawn", "task-2", "--to", "beta"])["agent"], "beta-1");
+    r.ok(&["task", "claim", "task-3", "--agent", "mcp-1"]);
+    kill_broker(&r);
+    r.start();
+    for id in ["task-1", "task-2"] {
+        let t = state(&r, id);
+        assert_eq!(t["state"], "blocked", "{t}");
+        assert!(t["reason"].as_str().unwrap().contains("broker restarted"), "{t}");
+    }
+    assert_eq!(state(&r, "task-3")["state"], "running", "an MCP agent reconnects by itself");
+    // The helper is still a helper: a retry starts its worker again.
+    let agents = r.ok(&["agents"]);
+    assert!(agents.lines().any(|l| l.starts_with("beta-1") && l.contains("helper")), "{agents}");
+    let v = r.json(&["task", "retry", "task-2"]);
+    assert!(v.to_string().contains("worker of beta-1 started"), "{v}");
+}
+
 /// Fake CLIs for the helpers: `alpha` stops like a CLI out of credits (git prints "quota"
 /// in its error), `beta` commits and finishes.
 const HELPERS: &str = "failover = [\"alpha\", \"beta\"]\n\
