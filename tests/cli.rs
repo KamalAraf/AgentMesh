@@ -124,6 +124,10 @@ fn mentions_streams_receipts_and_dedup() {
     assert_eq!(a["id"], b["id"]);
     assert_eq!(b["duplicate"], true);
     assert_ne!(a["id"], c2["id"], "the same ref from another sender is another message");
+    // the replay at startup keeps the refs
+    r.ok(&["stop"]);
+    r.start();
+    assert_eq!(r.json(&["say", "x", "--ref", "r1"])["id"], a["id"]);
 }
 
 #[test]

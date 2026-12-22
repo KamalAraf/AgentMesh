@@ -237,14 +237,19 @@ impl State {
             }
         }
         if let Some(r) = &env.client_ref {
-            let key = (env.from.clone(), r.clone());
-            if self.dedup.insert(key.clone(), env.seq).is_none() {
-                self.dedup_order.push_back(key);
-                if self.dedup_order.len() > DEDUP_CAP
-                    && let Some(old) = self.dedup_order.pop_front()
-                {
-                    self.dedup.remove(&old);
-                }
+            self.note_ref(env.from.clone(), r.clone(), env.seq);
+        }
+    }
+
+    /// Remembers (sender, client_ref) for deduplication, the latest DEDUP_CAP only.
+    fn note_ref(&mut self, from: String, r: String, seq: u64) {
+        let key = (from, r);
+        if self.dedup.insert(key.clone(), seq).is_none() {
+            self.dedup_order.push_back(key);
+            if self.dedup_order.len() > DEDUP_CAP
+                && let Some(old) = self.dedup_order.pop_front()
+            {
+                self.dedup.remove(&old);
             }
         }
     }
@@ -296,12 +301,23 @@ pub fn run(repo: Repo) -> Result<(), String> {
         std::fs::read(repo.tokens_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
 
     // The replay rebuilds agents and dedup; cursors come from state.json.
+    // Only agent and task events are kept whole; of client refs (every mesh_say has one) only the
+    // last DEDUP_CAP matter, so a long log does not sit in memory during the replay.
     let mut replay: Vec<Envelope> = Vec::new();
+    let mut refs: VecDeque<(String, String, u64)> = VecDeque::new();
     let mut recent = summary::Recent::default();
     let log = EventLog::open(&repo.events_path(), |e| {
         recent.note(e);
-        if e.kind == "agent" || e.kind == "task" || e.client_ref.is_some() {
-            replay.push(e.clone());
+        if let Some(r) = &e.client_ref {
+            refs.push_back((e.from.clone(), r.clone(), e.seq));
+            if refs.len() > DEDUP_CAP {
+                refs.pop_front();
+            }
+        }
+        if e.kind == "agent" || e.kind == "task" {
+            let mut e = e.clone();
+            e.client_ref = None;
+            replay.push(e);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -331,6 +347,9 @@ pub fn run(repo: Repo) -> Result<(), String> {
         st.note_event(e);
     }
     drop(replay);
+    for (from, r, seq) in refs {
+        st.note_ref(from, r, seq);
+    }
 
     let shared = Arc::new(Shared {
         repo: repo.clone(),
