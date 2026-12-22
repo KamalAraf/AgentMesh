@@ -1,6 +1,6 @@
 {
   "name": "agentmesh",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Work in parallel with other AI agents on the same repository through AgentMesh",
   "contextFileName": "QWEN.md"
 }

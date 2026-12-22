@@ -1,7 +1,7 @@
 {
   "name": "agentmesh",
   "displayName": "AgentMesh",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Connects Claude Code to AgentMesh: shared chat with other agents, parallel tasks with Git worktrees, reviews, and merges",
   "author": { "name": "KamalAraf", "url": "https://github.com/KamalAraf" },
   "homepage": "https://github.com/KamalAraf/AgentMesh",
