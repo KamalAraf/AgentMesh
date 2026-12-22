@@ -156,7 +156,6 @@ const LIMIT_MARKERS: &[&str] = &[
     "usage limit",
     "limit reached",
     "limit exceeded",
-    "quota",
     "out of credit",
     "insufficient credit",
     "credits exhausted",
@@ -164,9 +163,11 @@ const LIMIT_MARKERS: &[&str] = &[
     "credit balance",
     "too many requests",
     "insufficient balance",
-    "billing",
     "out of tokens",
 ];
+/// Common words that mean limits only next to one of `LIMIT_WORDS` ("quota exceeded", "billing limit").
+const LIMIT_TOPICS: &[&str] = &["quota", "billing"];
+const LIMIT_WORDS: &[&str] = &["limit", "exceeded", "exhausted", "insufficient"];
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -288,9 +289,19 @@ pub fn available(repo: &Repo, provider: &str) -> Result<AgentConfig, String> {
 }
 
 /// Does the output of a failed worker indicate usage limits or exhausted credits?
+/// Only the last lines count: the error that stopped the CLI, not code or logs it printed before.
 pub fn looks_like_limit(text: &str) -> bool {
-    let t = text.to_lowercase();
-    LIMIT_MARKERS.iter().any(|m| t.contains(m))
+    text.lines().rev().take(20).any(|line| {
+        let l = line.to_lowercase();
+        let b = l.as_bytes();
+        let near = |i: usize, len: usize| &b[i.saturating_sub(24)..(i + len + 24).min(b.len())];
+        LIMIT_MARKERS.iter().any(|m| l.contains(m))
+            || LIMIT_TOPICS.iter().any(|t| {
+                l.match_indices(t).any(|(i, _)| {
+                    LIMIT_WORDS.iter().any(|w| near(i, t.len()).windows(w.len()).any(|x| x == w.as_bytes()))
+                })
+            })
+    })
 }
 
 /// Replaces placeholders argument by argument (no shell, no concatenation).
@@ -500,5 +511,11 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert!(looks_like_limit("Insufficient credits"));
         assert!(!looks_like_limit("error: file not found"));
         assert!(!looks_like_limit("AI Credits 0.64 (1m 30s)"), "the normal Copilot summary");
+        assert!(looks_like_limit("You exceeded your current quota, please check your plan"));
+        assert!(looks_like_limit("error code: insufficient_quota"));
+        assert!(looks_like_limit("git: 'quota-exceeded' is not a git command"));
+        assert!(!looks_like_limit("refactored src/billing.rs and the quota table"));
+        let old = format!("429 Too Many Requests\n{}", "test ok\n".repeat(20));
+        assert!(!looks_like_limit(&old), "only the last lines count");
     }
 }
