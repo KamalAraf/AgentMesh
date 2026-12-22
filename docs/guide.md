@@ -68,7 +68,9 @@ worker = ["opencode", "run"]
 - `worker` is an argv array, never a shell command line. The `{worktree}`, `{task}`, and `{agent}` placeholders are replaced argument by argument.
 - On Windows, npm `.cmd` shims (`copilot`, `opencode`) are resolved to the actual executable.
 - "Allow everything" options (`--dangerously-skip-permissions`, `--allow-all-tools`, `--yolo`…) work, but `agentmesh agents` highlights them.
-- When a worker exits, a valid commit and exit code 0 move the task to review; otherwise it is blocked with a reason. Its output goes to the task thread and stderr to `.agentmesh/logs/`.
+- When a worker exits, a valid commit and exit code 0 move the task to review; otherwise it is blocked with a reason. Its output goes to the task thread and stderr to `.agentmesh/logs/`. `agentmesh logs <task> [--follow]` prints the log of the task's newest run (older runs are listed on stderr).
+- If the broker restarts while a worker runs, the task becomes blocked ("broker restarted while the worker ran: retry"): resume it with `task retry`.
+- An invalid `agentmesh.toml` disables only the headless workers, with one warning; interactive agents keep working.
 
 ## Project summary
 
@@ -106,10 +108,15 @@ agentmesh task new "Add retries to the HTTP client" --paths src/net --done-when 
 agentmesh task claim task-1 --agent claude-1        # or claim it via MCP
 # ... the agent works in .agentmesh/worktrees/task-1 and commits ...
 agentmesh task done task-1 --agent claude-1         # checks scope, identity, and secrets
+agentmesh task diff task-1                          # changed files and the git diff command
 agentmesh review task-1 approve "diff reviewed, tests pass" --agent copilot-1
 agentmesh merge preview                             # simulation, no changes
 agentmesh merge apply                               # asks for confirmation, --ff-only, never pushes
 ```
+
+Commits made after `task done` are not merged: run `task done` again and the task goes back to review (merge preview refuses a task whose branch moved). When a review asks for changes, the task returns to `running` with the note in the assignee's inbox; if the assignee is busy on another task, it returns `blocked` with the note as reason, and the assignee retries it when free.
+
+An MCP write (claim, done, review…) interrupted by a lost connection is not resent, because it may have been applied: the agent checks the task with `mesh_task show` before repeating it. Reads and chat messages are resent safely.
 
 If an agent is blocked: use `task block`, then `task retry` (same agent, same branch) or `task release` (the task returns to `open` and resumes from its branch). The user can always run `task release --force` and `task cancel`, and widen a task's files with `task paths task-N --add a,b` (`--rm a` to drop one).
 
@@ -154,6 +161,6 @@ agentmesh task spawn task-3 --to claude@pi    # or claude@auto
 ## Security
 
 - The local endpoint accepts only your user (Windows: named pipe with a DACL, remote clients rejected; Linux, macOS: Unix socket in a 0700 folder you own); one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.git/info/exclude` if nothing ignores it and refuses to start if the file has already been committed).
-- Agents cannot add agents, stop the broker, or merge.
+- Agents cannot add agents, stop the broker, or merge. User-only commands (`task cancel`, `task paths`, `task release --force`, `merge apply --yes`, `stop --force`) refuse to run without an interactive terminal or with `AGENTMESH_AGENT` set: a guard against mistakes, not against an agent with full shell access as your OS user, which can talk to the broker directly. `AGENTMESH_AS_USER` is a switch for the test suite and is ignored in release builds.
 - `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 

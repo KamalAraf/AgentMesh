@@ -62,7 +62,7 @@ This copies `agentmesh` into your user folder, adds it to your PATH on Windows (
    agentmesh merge apply      # asks for confirmation, never pushes
    ```
 
-An agent can also hand a task to a new helper that runs without a window: `agentmesh task spawn task-3 --to opencode`. When a helper runs out of usage limits or credits, the task moves to the next installed CLI in the `failover` list.
+An agent can also hand a task to a new helper that runs without a window: `agentmesh task spawn task-3 --to opencode`. When a helper runs out of usage limits or credits, the task moves to the next installed CLI in the `failover` list. Follow a helper's log with `agentmesh logs task-3 --follow`, and see what a task changed with `agentmesh task diff task-3`.
 
 ## Supported CLIs
 
@@ -98,6 +98,7 @@ Claude Code, Copilot CLI and OpenCode are tested end to end. The others follow e
 
 - AI usage limits belong to your accounts, not to AgentMesh: more agents use up your quota faster, and more devices add capacity, not quota.
 - Nodes have no encryption of their own. They rely on Tailscale (or another WireGuard network) and refuse other addresses unless you allow them.
+- Commands reserved to you (merge, cancel, forced stop) guard against agents' mistakes, not against an agent with full shell access as your OS user.
 - AgentMesh works on local files and local Git only. It never pushes, pulls or opens pull requests: that stays with you.
 
 ## License

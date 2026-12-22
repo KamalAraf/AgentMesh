@@ -121,6 +121,12 @@ offline nodes.
 - `node run` also listens on the clone's local endpoint and forwards the helper's MCP bridge to
   the hub, so the helper chats and hands in as if it were on the hub. `task done` first sends
   the commits.
+- The node acknowledges each job (`acked` in its next `node_poll`); until then the hub sends it
+  again. Run jobs carry an `id` and a `run` number, and `node_exit` sends the `run` back, so the
+  hub ignores the report of an older run.
+- `stop --force` and a hub restart send kill orders to the nodes for their running workers.
+- A helper's log stays on the node, in `.agentmesh/logs/<task>-<agent>.log`: read it there with
+  `agentmesh logs <task>`.
 - A node that has not polled for 90 seconds is lost: its running tasks become blocked
   (`task retry` or `task release`).
 
@@ -136,4 +142,5 @@ offline nodes.
 
 - Free memory is reported only on Linux.
 - Stopping a remote worker (cancel, release) is not confirmed: the node kills it at its next poll.
-- If the hub restarts while a node works, that report is ignored; retry the task.
+- If the hub restarts while a node works, the task becomes blocked and the node's worker is
+  killed; retry the task.
