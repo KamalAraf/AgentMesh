@@ -345,7 +345,8 @@ fn setup_extension(
     let settings_path = root.join("settings.json");
     merge_server(&settings_path, "mcpServers", server, json!({}))?;
     let dir = root.join("extensions/agentmesh");
-    let m = parse(template);
+    let mut m = parse(template);
+    m["version"] = json!(env!("CARGO_PKG_VERSION"));
     write_json(&dir.join(manifest), &m)?;
     write(&dir.join(m["contextFileName"].as_str().unwrap_or("CONTEXT.md")), context)?;
     write(&dir.join("skills/agentmesh/SKILL.md"), SKILL)?;
@@ -533,7 +534,9 @@ mod tests {
         assert_eq!(v["mcpServers"]["agentmesh"]["command"], "C:/x/agentmesh.exe");
         let ext = home.join(".qwen/extensions/agentmesh");
         assert!(ext.join("QWEN.md").exists() && ext.join("skills/agentmesh/SKILL.md").exists());
-        assert!(parse(&std::fs::read_to_string(ext.join("qwen-extension.json")).unwrap())["mcpServers"].is_null());
+        let manifest = parse(&std::fs::read_to_string(ext.join("qwen-extension.json")).unwrap());
+        assert!(manifest["mcpServers"].is_null());
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
 
         // A config that exists but cannot be read is an error, never replaced by an empty one.
         std::fs::create_dir_all(home.join("dir.json")).unwrap();
