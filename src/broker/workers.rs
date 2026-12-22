@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -29,17 +29,36 @@ pub(super) struct Worker {
 /// Worker config of the agent: its entry in agentmesh.toml or, for a helper created
 /// with `task spawn`, the one of its CLI. None for an MCP agent.
 fn config_for(shared: &Shared, agent: &str) -> Result<Option<AgentConfig>, String> {
-    if let Some(c) = worker::agent_config(&shared.repo, agent)? {
-        return Ok(Some(c));
-    }
-    let provider = {
-        let st = State::lock(shared);
-        if !st.spawned.contains(agent) {
+    let helper = State::lock(shared).spawned.contains(agent);
+    match worker::agent_config(&shared.repo, agent) {
+        Ok(Some(c)) => return Ok(Some(c)),
+        Ok(None) => {}
+        // Only helpers need the config: an invalid file must not stop interactive agents.
+        Err(m) if !helper => {
+            warn_config_once(shared, &m);
             return Ok(None);
         }
-        admin::provider_of(&st, agent).unwrap_or_default()
-    };
+        Err(m) => return Err(m),
+    }
+    if !helper {
+        return Ok(None);
+    }
+    let provider = admin::provider_of(&State::lock(shared), agent).unwrap_or_default();
     worker::provider_config(&shared.repo, &provider).map(Some)
+}
+
+/// One notice per broker run that agents run without their headless worker until the file is fixed.
+fn warn_config_once(shared: &Shared, problem: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let text = format!("{problem}. Until it is fixed, agents run without their headless worker (as MCP agents)");
+    let _ = State::lock(shared).append(shared, "system", crate::model::SYSTEM, |e| {
+        e.room = Some(crate::model::GENERAL.into());
+        e.to = vec![crate::model::USER.to_string()];
+        e.body = json!({"text": text});
+    });
 }
 
 /// Start the agent's worker, if it has one. Returns a note for the requester;

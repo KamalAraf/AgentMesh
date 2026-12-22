@@ -131,6 +131,17 @@ fn timeout_and_cancel_kill_the_whole_worker() {
 }
 
 #[test]
+fn an_invalid_config_does_not_stop_interactive_agents() {
+    let r = setup("badtoml", "[agents.x\nworker = 1\n");
+    r.ok(&["add", "mcp-1", "--provider", "x"]);
+    r.ok(&["task", "new", "Work", "--paths", "src"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "mcp-1"]);
+    assert_eq!(state(&r, "task-1")["state"], "running");
+    let warned = r.events().iter().any(|e| e["body"]["text"].as_str().is_some_and(|t| t.contains("as MCP agents")));
+    assert!(warned);
+}
+
+#[test]
 fn stop_force_kills_the_workers() {
     let r = setup("stopforce", &format!("[agents.slow-1]\nworker = {}\n", sleep_worker(60)));
     r.ok(&["add", "slow-1", "--provider", "x"]);
