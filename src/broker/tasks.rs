@@ -53,16 +53,22 @@ pub(super) fn block_by_system(shared: &Shared, id: &str, agent: &str, reason: &s
 /// The task passes to `to` from where it stands: worktree and branch stay, any worker of the
 /// old assignee is stopped. `text` reaches `to` before the claim (and so lands in its prompt).
 pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: String) -> Res {
+    let dirty = task::dirty_files(&shared.repo.root).map_err(git_err)?;
     {
         let mut st = State::lock(shared);
         unchanged(&st, before)?;
         let mut t = before.clone();
-        if t.state != OPEN {
+        let leased = t.state != OPEN;
+        if leased {
             require_state(&t, LEASED, "spawn")?;
-            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
             t.state = OPEN.into();
             t.assignee = None;
             t.reason = None;
+        }
+        // Checked before anything changes: a refused claim must not leave the task without an owner.
+        claimable(shared, &st, &t, to, &dirty)?;
+        if leased {
+            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
         }
         let mut notify = vec![to.to_string()];
         notify.extend(before.assignee.clone().filter(|a| a != to));
@@ -290,92 +296,8 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
     let dirty = task::dirty_files(&shared.repo.root).map_err(git_err)?;
     let (claimed, base) = {
         let mut st = State::lock(shared);
-        if st.draining {
-            return Err(err("draining", "shutdown in progress (stop --drain): no new claims"));
-        }
         let mut t = get(&st, req)?;
-        require_state(&t, &[OPEN], "claim")?;
-        // Refused, not cleared: the designated reviewer stays, so the review is still by another agent.
-        if t.reviewer.as_deref() == Some(agent.as_str()) {
-            return Err(err(
-                "forbidden",
-                format!("{agent} is the reviewer of {}: another agent must implement it", t.id),
-            ));
-        }
-        let dep_state = |d: &str| task::parse_task_id(d).and_then(|n| st.tasks.get(&n)).map(|x| x.state.clone());
-        let deps = || t.depends_on.iter().map(String::as_str);
-        let cancelled: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() == Some(CANCELLED)).collect();
-        if !cancelled.is_empty() {
-            return Err(err(
-                "deps_cancelled",
-                format!(
-                    "{} depends on cancelled tasks that will never be merged: {}. Ask the user to cancel {} or recreate it",
-                    t.id,
-                    cancelled.join(", "),
-                    t.id
-                ),
-            ));
-        }
-        let open_deps: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() != Some(MERGED)).collect();
-        if !open_deps.is_empty() {
-            return Err(err(
-                "deps_open",
-                format!("{} depends on tasks not merged yet: {}", t.id, open_deps.join(", ")),
-            ));
-        }
-        // The constraint lapses if the role was deleted, so work is not blocked.
-        let mine = st.agents.get(&agent).and_then(|a| a.role.as_deref());
-        if let Some(r) = &t.role
-            && mine != Some(r.as_str())
-            && roles::exists(shared, r)
-        {
-            return Err(err(
-                "role_required",
-                format!(
-                    "{} requires the role [{r}] (you: {}): take it with mesh_role set {r} (rules in .agentmesh/roles/{r}.md) or leave it to whoever has it",
-                    t.id,
-                    mine.unwrap_or("none")
-                ),
-            ));
-        }
-        if let Some(busy) =
-            st.tasks.values().find(|x| x.assignee.as_deref() == Some(&agent) && LEASED.contains(&x.state.as_str()))
-        {
-            return Err(err(
-                "agent_busy",
-                format!("{agent} already has {} ({}): one active task per agent", busy.id, busy.state),
-            ));
-        }
-        let overlapping: Vec<String> = st
-            .tasks
-            .values()
-            // A resolve has by construction the same files as the task it resolves.
-            .filter(|x| x.id != t.id && t.resolves.as_ref() != Some(&x.id))
-            .filter(|x| !x.is_terminal() && x.state != OPEN && task::paths_overlap(&x.paths, &t.paths))
-            .map(|x| format!("{} ({})", x.id, x.state))
-            .collect();
-        if !overlapping.is_empty() {
-            return Err(err(
-                "paths_overlap",
-                format!("the files of {} overlap with: {}", t.id, overlapping.join(", ")),
-            ));
-        }
-        let in_scope: Vec<&str> =
-            dirty.iter().filter(|f| t.paths.iter().any(|p| task::covers(p, f))).map(String::as_str).collect();
-        if !in_scope.is_empty() {
-            return Err(err(
-                "dirty_paths",
-                format!(
-                    "uncommitted changes in the repository on the task files: {}. Commit or stash them, then retry",
-                    in_scope.join(", ")
-                ),
-            ));
-        }
-        let base = st
-            .persisted
-            .base
-            .clone()
-            .ok_or_else(|| err("no_base", "unknown base branch: restart with an active branch"))?;
+        let base = claimable(shared, &st, &t, &agent, &dirty)?;
         t.state = CLAIMED.into();
         t.assignee = Some(agent.clone());
         t.reason = None;
@@ -388,6 +310,82 @@ fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         warnings.push(format!("uncommitted changes in the repository (not visible to agents): {}", dirty.join(", ")));
     }
     start_running(shared, &agent, claimed, &base, warnings)
+}
+
+/// Whether `agent` may claim `t` now; Ok = the base branch. `dirty`: uncommitted files of the main repository.
+fn claimable(shared: &Shared, st: &State, t: &Task, agent: &str, dirty: &[String]) -> Result<String, ApiError> {
+    if st.draining {
+        return Err(err("draining", "shutdown in progress (stop --drain): no new claims"));
+    }
+    require_state(t, &[OPEN], "claim")?;
+    // Refused, not cleared: the designated reviewer stays, so the review is still by another agent.
+    if t.reviewer.as_deref() == Some(agent) {
+        return Err(err("forbidden", format!("{agent} is the reviewer of {}: another agent must implement it", t.id)));
+    }
+    let dep_state = |d: &str| task::parse_task_id(d).and_then(|n| st.tasks.get(&n)).map(|x| x.state.clone());
+    let deps = || t.depends_on.iter().map(String::as_str);
+    let cancelled: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() == Some(CANCELLED)).collect();
+    if !cancelled.is_empty() {
+        return Err(err(
+            "deps_cancelled",
+            format!(
+                "{} depends on cancelled tasks that will never be merged: {}. Ask the user to cancel {} or recreate it",
+                t.id,
+                cancelled.join(", "),
+                t.id
+            ),
+        ));
+    }
+    let open_deps: Vec<&str> = deps().filter(|&d| dep_state(d).as_deref() != Some(MERGED)).collect();
+    if !open_deps.is_empty() {
+        return Err(err("deps_open", format!("{} depends on tasks not merged yet: {}", t.id, open_deps.join(", "))));
+    }
+    // The constraint lapses if the role was deleted, so work is not blocked.
+    let mine = st.agents.get(agent).and_then(|a| a.role.as_deref());
+    if let Some(r) = &t.role
+        && mine != Some(r.as_str())
+        && roles::exists(shared, r)
+    {
+        return Err(err(
+            "role_required",
+            format!(
+                "{} requires the role [{r}] (you: {}): take it with mesh_role set {r} (rules in .agentmesh/roles/{r}.md) or leave it to whoever has it",
+                t.id,
+                mine.unwrap_or("none")
+            ),
+        ));
+    }
+    if let Some(busy) =
+        st.tasks.values().find(|x| x.assignee.as_deref() == Some(agent) && LEASED.contains(&x.state.as_str()))
+    {
+        return Err(err(
+            "agent_busy",
+            format!("{agent} already has {} ({}): one active task per agent", busy.id, busy.state),
+        ));
+    }
+    let overlapping: Vec<String> = st
+        .tasks
+        .values()
+        // A resolve has by construction the same files as the task it resolves.
+        .filter(|x| x.id != t.id && t.resolves.as_ref() != Some(&x.id))
+        .filter(|x| !x.is_terminal() && x.state != OPEN && task::paths_overlap(&x.paths, &t.paths))
+        .map(|x| format!("{} ({})", x.id, x.state))
+        .collect();
+    if !overlapping.is_empty() {
+        return Err(err("paths_overlap", format!("the files of {} overlap with: {}", t.id, overlapping.join(", "))));
+    }
+    let in_scope: Vec<&str> =
+        dirty.iter().filter(|f| t.paths.iter().any(|p| task::covers(p, f))).map(String::as_str).collect();
+    if !in_scope.is_empty() {
+        return Err(err(
+            "dirty_paths",
+            format!(
+                "uncommitted changes in the repository on the task files: {}. Commit or stash them, then retry",
+                in_scope.join(", ")
+            ),
+        ));
+    }
+    st.persisted.base.clone().ok_or_else(|| err("no_base", "unknown base branch: restart with an active branch"))
 }
 
 /// claimed/blocked -> running: prepares the worktree outside the lock and records the transition.

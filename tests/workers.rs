@@ -176,3 +176,26 @@ fn spawn_respects_who_holds_the_task() {
     let t = wait_state(&r, "task-1", "waiting_review");
     assert_eq!(t["assignee"], "beta-1");
 }
+
+#[test]
+fn spawn_never_strands_a_task_or_takes_a_busy_id() {
+    let r = setup("spawnsafe", HELPERS);
+    // beta-1 is a registered session (not a helper) holding a task.
+    r.ok(&["add", "beta-1", "--provider", "beta"]);
+    r.ok(&["task", "new", "Held", "--paths", "lib"]);
+    r.ok(&["task", "claim", "task-1", "--agent", "beta-1"]);
+    r.ok(&["task", "new", "Work", "--paths", "src"]);
+    r.ok(&["add", "mcp-1", "--provider", "x"]);
+    r.ok(&["task", "claim", "task-2", "--agent", "mcp-1"]);
+
+    // The helper cannot claim (uncommitted task files): the task stays with mcp-1.
+    std::fs::write(r.dir.join("src/a.rs"), "uncommitted").unwrap();
+    assert!(r.err(&["task", "spawn", "task-2", "--to", "beta"]).contains("dirty_paths"));
+    let t = state(&r, "task-2");
+    assert_eq!((t["state"].as_str(), t["assignee"].as_str()), (Some("running"), Some("mcp-1")), "{t}");
+
+    git(&r.dir, &["checkout", "--", "src/a.rs"]);
+    let v = r.json(&["task", "spawn", "task-2", "--to", "beta"]);
+    assert_ne!(v["agent"], "beta-1", "{v}");
+    assert_eq!(state(&r, "task-1")["assignee"], "beta-1");
+}

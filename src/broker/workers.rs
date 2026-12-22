@@ -285,7 +285,7 @@ fn hand_to_helper(shared: &Arc<Shared>, t: &Task, to: &str, why: &str, note: &st
         if st.draining {
             return Err(err("draining", "shutdown in progress (stop --drain): no new agents"));
         }
-        let (id, _, _) = admin::auto_id(&mut st, shared, provider)?;
+        let (id, _, _) = admin::auto_id(&mut st, shared, provider, true)?;
         st.spawned.insert(id.clone());
         if let Some(n) = node {
             st.placement.insert(id.clone(), n);

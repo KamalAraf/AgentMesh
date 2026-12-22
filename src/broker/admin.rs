@@ -3,7 +3,7 @@
 use super::{
     ApiError, KEEPALIVE, Out, Res, Session, Shared, State, Who, err, io_err, nodes, tasks, workers, write_atomic,
 };
-use crate::task::Task;
+use crate::task::{LEASED, Task};
 use std::time::{Duration, Instant};
 
 /// Maximum wait of `stop --drain` if not given.
@@ -166,7 +166,7 @@ fn register(st: &mut State, shared: &Shared, id: &str, provider: &str) -> Result
 pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
     let provider = valid_provider(req)?;
     let mut st = State::lock(shared);
-    let (id, token, created) = auto_id(&mut st, shared, provider)?;
+    let (id, token, created) = auto_id(&mut st, shared, provider, false)?;
     // The id goes to an interactive session: it is no longer a helper with a worker.
     st.spawned.remove(&id);
     Ok(json!({"agent": id, "token": token, "created": created}))
@@ -174,14 +174,25 @@ pub(super) fn agent_auto(shared: &Shared, req: &Value) -> Res {
 
 /// The first registered `<provider>-N` that is not connected, has no live worker and is not
 /// reserved; otherwise a new one. It reserves it (until the session opens) and returns id, token and whether it is new.
-pub(super) fn auto_id(st: &mut State, shared: &Shared, provider: &str) -> Result<(String, String, bool), ApiError> {
+/// A `helper` reuses only a former helper's id that holds no leased task.
+pub(super) fn auto_id(
+    st: &mut State,
+    shared: &Shared,
+    provider: &str,
+    helper: bool,
+) -> Result<(String, String, bool), ApiError> {
     st.reserved.retain(|_, at| at.elapsed() < RESERVATION);
     let prefix = format!("{provider}-");
     let mut numbers: Vec<u64> =
         st.agents.keys().filter_map(|id| id.strip_prefix(&prefix)?.parse().ok()).filter(|n| *n > 0).collect();
     numbers.sort_unstable();
+    let leased =
+        |id: &str| st.tasks.values().any(|t| t.assignee.as_deref() == Some(id) && LEASED.contains(&t.state.as_str()));
     let free = numbers.iter().map(|n| format!("{prefix}{n}")).find(|id| {
-        !st.sessions.contains_key(id) && !st.reserved.contains_key(id) && !st.workers.values().any(|w| w.agent == *id)
+        !st.sessions.contains_key(id)
+            && !st.reserved.contains_key(id)
+            && !st.workers.values().any(|w| w.agent == *id)
+            && (!helper || (st.spawned.contains(id) && !leased(id)))
     });
     let (id, token, created) = match free {
         Some(id) => {
