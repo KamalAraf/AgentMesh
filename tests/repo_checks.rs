@@ -2,22 +2,22 @@
 
 mod common;
 
-use common::TestRepo;
+use common::{TestRepo, git};
 
 #[test]
-fn broker_posts_gitignore_warning_to_general_room() {
-    let repo = TestRepo::new("gitignore-warning", false);
+fn start_ignores_its_state_without_touching_the_tree() {
+    let repo = TestRepo::new("exclude", false);
 
     repo.start();
 
-    let warning = repo.events().into_iter().find(|event| {
-        event["body"]["text"].as_str().is_some_and(|text| text.contains("added the .agentmesh/ lines to .gitignore"))
-    });
-    let warning = warning.expect("broker startup warning should be recorded");
-    assert_eq!(warning["kind"], "system");
-    assert_eq!(warning["room"], "general");
-    assert_eq!(warning["from"], "system");
-    assert!(std::fs::read_to_string(repo.dir.join(".gitignore")).unwrap().contains(".agentmesh/*"));
+    assert!(std::fs::read_to_string(repo.dir.join(".git/info/exclude")).unwrap().contains(".agentmesh/*"));
+    assert_eq!(git(&repo.dir, &["status", "--porcelain"]), "", "nothing to commit after start");
+    // Task worktrees share the exclude file of the main repository.
+    let out = repo.run(&["task", "new", "All", "--paths", "."]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    repo.ok(&["add", "a-1", "--provider", "claude"]);
+    repo.ok(&["task", "claim", "task-1", "--agent", "a-1"]);
+    assert_eq!(git(&repo.worktree("task-1"), &["check-ignore", ".agentmesh/tokens.json"]), ".agentmesh/tokens.json");
 
-    repo.ok(&["stop"]);
+    repo.ok(&["stop", "--force"]);
 }

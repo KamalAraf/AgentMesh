@@ -4,7 +4,7 @@ The full reference. For installation and a first session, start with the [README
 
 ## Projects
 
-`.agentmesh/` contains local tokens and state and stays out of Git: on the first `start`, AgentMesh adds its lines to the end of the project's `.gitignore` if needed (commit that change). Only `.agentmesh/agentmesh.toml` and `.agentmesh/roles/` (role rules and memory) are versioned.
+`.agentmesh/` contains local tokens and state and stays out of Git: if nothing ignores it yet, the first `start` adds its lines to `.git/info/exclude`, which every worktree shares and which leaves the tree clean (lines already in your `.gitignore` work too). Only `.agentmesh/agentmesh.toml` and `.agentmesh/roles/` (role rules and memory) are versioned.
 
 ## Agents
 
@@ -153,7 +153,7 @@ agentmesh task spawn task-3 --to claude@pi    # or claude@auto
 
 ## Security
 
-- The local endpoint accepts only your user (Windows: named pipe with a DACL, remote clients rejected; Linux, macOS: Unix socket in a 0700 folder you own); one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.gitignore` if missing and refuses to start if the file has already been committed).
+- The local endpoint accepts only your user (Windows: named pipe with a DACL, remote clients rejected; Linux, macOS: Unix socket in a 0700 folder you own); one token per agent in `.agentmesh/tokens.json` (`start` keeps it out of Git: it adds lines to `.git/info/exclude` if nothing ignores it and refuses to start if the file has already been committed).
 - Agents cannot add agents, stop the broker, or merge.
 - `task done` rejects commits with an identity different from the repository's, with a `Co-authored-by` trailer, outside the task scope, or touching files in `deny_paths` (even if later removed).
 

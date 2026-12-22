@@ -287,7 +287,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
     // Lock first (the endpoint), then the log: two brokers never open the same log.
     let mut listener = sys::Listener::bind(&repo.pipe_name)
         .map_err(|e| format!("broker already running for this repository ({e})"))?;
-    let gitignore_warning = repo::check_tokens_ignored(&repo)?;
+    repo::check_tokens_ignored(&repo)?;
 
     let mut persisted: Persisted =
         std::fs::read(repo.state_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
@@ -377,7 +377,7 @@ pub fn run(repo: Repo) -> Result<(), String> {
             e.body = json!({"text": format!("broker started (pid {pid})")});
         })
         .map_err(|e| e.to_string())?;
-        for text in gitignore_warning.into_iter().chain(hub) {
+        if let Some(text) = hub {
             st.append(&shared, "system", SYSTEM, |e| {
                 e.room = Some(GENERAL.into());
                 e.body = json!({"text": text});

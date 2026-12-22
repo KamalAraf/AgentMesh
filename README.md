@@ -49,7 +49,7 @@ This copies `agentmesh` into your user folder, adds it to your PATH on Windows (
    agentmesh start
    ```
 
-   On the first start AgentMesh adds `.agentmesh/` to your `.gitignore`. Commit that change.
+   AgentMesh keeps its local state in `.agentmesh/`, out of Git through `.git/info/exclude`: there is nothing to commit.
 
 2. Open your AI CLIs in the same folder, as many as you like. Each session joins by itself with an ID such as `claude-1` or `opencode-2`.
 

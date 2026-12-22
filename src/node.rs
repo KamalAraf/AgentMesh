@@ -86,6 +86,8 @@ impl Hub {
 
 /// `node join`: checks the hub accepts the token, then saves the settings in this clone.
 pub fn join(repo: &Repo, cfg: NodeConfig) -> Result<(), String> {
+    // A fresh clone has no `.git/info/exclude` lines yet: the same ones `start` writes.
+    repo::check_tokens_ignored(repo)?;
     for f in [".agentmesh/node.toml", ".agentmesh/tokens.json"] {
         if !repo::ignored_by_git(repo, f) {
             return Err(format!("{f} would be visible to git: add .agentmesh/* to .gitignore first"));

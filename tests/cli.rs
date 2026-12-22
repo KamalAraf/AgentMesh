@@ -24,14 +24,16 @@ fn start_keeps_its_state_out_of_git_by_itself() {
     std::fs::create_dir_all(r.dir.join(".agentmesh")).unwrap();
     std::fs::write(r.dir.join(".agentmesh/agentmesh.toml"), "").unwrap();
     assert!(r.run(&["start", "--background"]).status.success());
-    // the lines go into the project's .gitignore, after the existing ones
-    let gi = std::fs::read_to_string(r.dir.join(".gitignore")).unwrap();
-    assert!(gi.starts_with("target/\n\n# AgentMesh") && gi.ends_with("!.agentmesh/agentmesh.toml\n"), "{gi}");
+    // the lines go into .git/info/exclude: the tree stays clean, so the first claim is not refused
+    let exclude = r.dir.join(".git/info/exclude");
+    let ex = std::fs::read_to_string(&exclude).unwrap();
+    assert!(ex.contains("# AgentMesh") && ex.ends_with("!.agentmesh/agentmesh.toml\n"), "{ex}");
+    assert_eq!(std::fs::read_to_string(r.dir.join(".gitignore")).unwrap(), "target/\n");
     let status = common::git(&r.dir, &["status", "--porcelain", "--untracked-files=all"]);
-    assert_eq!(status, " M .gitignore\n?? .agentmesh/agentmesh.toml");
+    assert_eq!(status, "?? .agentmesh/agentmesh.toml");
     assert!(r.run(&["stop"]).status.success());
     assert!(r.run(&["start", "--background"]).status.success());
-    assert_eq!(std::fs::read_to_string(r.dir.join(".gitignore")).unwrap(), gi, "no duplicates");
+    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), ex, "no duplicates");
     assert!(r.run(&["stop"]).status.success());
 }
 

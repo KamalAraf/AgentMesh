@@ -97,29 +97,30 @@ pub fn check_git_version(cwd: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Lines that `start` adds to the project's .gitignore when missing.
-const GITIGNORE_BLOCK: &str = "# AgentMesh: local state (tokens, logs, worktrees); only agentmesh.toml and the roles are versioned\n.agentmesh/*\n!.agentmesh/roles/\n!.agentmesh/agentmesh.toml\n";
+/// Lines that `start` adds to `.git/info/exclude` when git does not already ignore the state.
+const IGNORE_BLOCK: &str = "# AgentMesh: local state (tokens, logs, worktrees); only agentmesh.toml and the roles are versioned\n.agentmesh/*\n!.agentmesh/roles/\n!.agentmesh/agentmesh.toml\n";
 /// Role files (rules and memory) are shared through git.
 const ROLES_LINE: &str = "!.agentmesh/roles/";
 
-/// Tokens must never end up in a commit. If git does not ignore `.agentmesh/`, AgentMesh appends
-/// its lines at the end of the project's .gitignore (or creates it). `start` refuses only if the tokens
-/// stay visible to git (for example because they were already committed).
-pub fn check_tokens_ignored(repo: &Repo) -> Result<Option<String>, String> {
+/// Tokens must never end up in a commit. If git does not ignore `.agentmesh/` (a project's own
+/// .gitignore may already do it), AgentMesh appends its lines to `.git/info/exclude`: shared by all
+/// worktrees and never part of the tree, so the first claim does not find it dirty. `start` refuses
+/// only if the tokens stay visible to git (for example because they were already committed).
+pub fn check_tokens_ignored(repo: &Repo) -> Result<(), String> {
     let ignored = || ignored_by_git(repo, ".agentmesh/tokens.json");
-    let path = repo.root.join(".gitignore");
     if ignored() {
-        return Ok(None);
+        return Ok(());
     }
+    let common = git(&repo.root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let path = PathBuf::from(common).join("info").join("exclude");
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if !current.contains(".agentmesh/*") {
         let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
-        let gap = if current.is_empty() { "" } else { "\n" };
-        std::fs::write(&path, format!("{current}{sep}{gap}{GITIGNORE_BLOCK}"))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let warning = "AgentMesh: added the .agentmesh/ lines to .gitignore (remember to commit it)".to_string();
+        let write = std::fs::create_dir_all(path.parent().unwrap_or(&repo.root))
+            .and_then(|()| std::fs::write(&path, format!("{current}{sep}{IGNORE_BLOCK}")));
+        write.map_err(|e| format!("{}: {e}", path.display()))?;
         if ignored() {
-            return Ok(Some(warning));
+            return Ok(());
         }
     }
     Err(".agentmesh/tokens.json is visible to git (maybe it was already committed): remove it with \
