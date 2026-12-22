@@ -144,7 +144,8 @@ pub(super) fn render(st: &State) -> String {
             if let Some(why) = &t.reason {
                 s += &format!(" · reason: {}", one_line(why));
             }
-            if let Some(last) = r.last.get(&t.id) {
+            // The assignment text only repeats the line above.
+            if let Some(last) = r.last.get(&t.id).filter(|l| !l.contains(&format!("{} is yours: ", t.id))) {
                 s += &format!("\n  - last: {last}");
             }
             s += "\n";
@@ -192,7 +193,11 @@ pub(super) fn render(st: &State) -> String {
         todo.push("a review is needed: an agent other than the one who did the task does it (`mesh_review`)".into());
     }
     if count(task::BLOCKED) > 0 {
-        todo.push("blocked tasks: read the reason; `retry` for whoever had them, or `spawn` to another agent".into());
+        todo.push(
+            "blocked tasks: the assignee reads the reason and runs retry, or release to give it up; the user can \
+task spawn it"
+                .into(),
+        );
     }
     if count(task::OPEN) > 0 {
         todo.push("there are open tasks: a free agent takes them with `claim`".into());
@@ -266,8 +271,7 @@ pub(super) fn maybe_ask(st: &mut State, shared: &Shared) {
     st.recent.asks = st.recent.since.saturating_add(1) / every;
     let text = format!(
         "@{pick} update the project summary: read mesh_summary, then write it with mesh_summary text \
-(what and why, decisions, open problems, next steps; max ~40 lines, nothing already in the state). \
-With graphify-out/GRAPH_REPORT.md or the graphify skill, name the code areas the tasks touch."
+(what and why, decisions, open problems, next steps; max ~40 lines, nothing already in the state)."
     );
     let _ = st.append(shared, "system", SYSTEM, |e| {
         e.room = Some(GENERAL.into());
