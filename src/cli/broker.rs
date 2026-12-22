@@ -37,6 +37,7 @@ pub(super) fn start(repo: &Repo, a: &Args) -> Result<(), Fail> {
     }
     if a.has("background") {
         println!("open the chat with `agentmesh chat`, stop with `agentmesh stop`");
+        println!("Next: open any AI CLI here (once: agentmesh setup all) and ask it to split the work into tasks.");
         return Ok(());
     }
     chat::run(repo).map_err(Fail::Other)
@@ -105,23 +106,27 @@ pub(super) fn stop(repo: &Repo, a: &Args) -> Result<(), Fail> {
         }
         Err(e) => return Err(e.into()),
     };
-    if a.has("drain") {
-        let running = c.call(json!({"op": "status"}))?["tasks_running"].clone();
-        let waiting: Vec<String> = running
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| format!("{} ({})", t["id"].as_str().unwrap_or("?"), t["assignee"].as_str().unwrap_or("?")))
-            .collect();
-        if !waiting.is_empty() {
-            println!("waiting for them to finish: {} (Ctrl+C cancels the drain)", waiting.join(", "));
+    // (task, assignee) of the running tasks: drain waits for them, force blocks them.
+    let mut running = vec![];
+    if a.has("drain") || a.has("force") {
+        let v = c.call(json!({"op": "status"}))?["tasks_running"].clone();
+        for t in v.as_array().into_iter().flatten() {
+            running
+                .push((t["id"].as_str().unwrap_or("?").to_string(), t["assignee"].as_str().unwrap_or("?").to_string()));
         }
+    }
+    if a.has("drain") && !running.is_empty() {
+        let waiting: Vec<String> = running.iter().map(|(t, who)| format!("{t} ({who})")).collect();
+        println!("waiting for them to finish: {} (Ctrl+C cancels the drain)", waiting.join(", "));
     }
     let v = c.call(json!({"op": "stop", "drain": a.has("drain"), "force": a.has("force"), "timeout_s": timeout_s}))?;
     if a.has("json") {
         println!("{v}");
     } else {
         println!("AgentMesh stopped");
+        for (t, who) in running.iter().filter(|_| a.has("force")) {
+            println!("Blocked: {t} ({who}). After start: agentmesh task retry {t} --agent {who}");
+        }
     }
     Ok(())
 }

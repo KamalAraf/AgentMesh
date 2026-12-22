@@ -135,7 +135,7 @@ Exit codes: `0` success, `1` error (code is in the `error` field), `2` invalid u
 
 - `stop` refuses if tasks are running and lists them.
 - `stop --drain [--timeout 10m]` blocks new claims and waits for running tasks to finish.
-- `stop --force` blocks running tasks (worktrees and leases remain) and terminates workers.
+- `stop --force` blocks running tasks (worktrees and leases remain), terminates workers and prints, for each blocked task, the `task retry` command that resumes it after the next `start`.
 
 ## Other devices (nodes)
 
