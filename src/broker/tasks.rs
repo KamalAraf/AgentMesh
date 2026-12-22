@@ -6,7 +6,7 @@
 
 use super::{ApiError, Res, Shared, State, Who, err, io_err, nodes, roles, workers};
 use crate::model::{SYSTEM, USER};
-use crate::task::{self, BLOCKED, CANCELLED, CLAIMED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
+use crate::task::{self, APPROVED, BLOCKED, CANCELLED, CLAIMED, LEASED, MERGED, OPEN, RUNNING, Task, WAITING_REVIEW};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ pub(super) fn handle(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         "new" => new(shared, who, req),
         "list" => Ok(list(shared)),
         "show" => show(shared, req),
+        "diff" => diff(shared, req),
         "claim" => claim(shared, who, req),
         "done" => done(shared, who, req),
         "block" => block(shared, who, req),
@@ -89,6 +90,12 @@ pub(super) fn record(
     })
     .map_err(io_err)?;
     Ok(())
+}
+
+/// Some(true) if the branch no longer points at the commit `task done` checked; None if unknown.
+pub(super) fn branch_moved(root: &std::path::Path, t: &Task) -> Option<bool> {
+    let (branch, head) = (t.branch.as_ref()?, t.head.as_ref()?);
+    crate::merge::rev_parse(root, branch).ok().map(|tip| tip != *head)
 }
 
 pub(super) fn get(st: &State, req: &Value) -> Result<Task, ApiError> {
@@ -205,6 +212,7 @@ fn new(shared: &Shared, who: &Who, req: &Value) -> Res {
         fork_point: None,
         resolves: None,
         reason: None,
+        head: None,
     };
     let mut text = format!("{} created: {} (files: {})", t.id, t.title, t.paths.join(", "));
     // Whoever has the required role knows right away.
@@ -232,6 +240,15 @@ fn show(shared: &Shared, req: &Value) -> Res {
     };
     let worktree = t.branch.as_ref().map(|_| task::worktree_path(&shared.repo, &t.id).display().to_string());
     Ok(json!({"task": with_base_behind(shared, &t, &base), "worktree": worktree}))
+}
+
+fn diff(shared: &Shared, req: &Value) -> Res {
+    let (t, base) = {
+        let st = State::lock(shared);
+        (get(&st, req)?, st.persisted.base.clone().unwrap_or_default())
+    };
+    let text = task::diff_stat(&shared.repo, &t, &base).map_err(git_err)?;
+    Ok(json!({"task": t, "text": text}))
 }
 
 /// The task as JSON plus `base_behind` (git runs after the State lock is released).
@@ -404,6 +421,7 @@ fn start_running(shared: &Arc<Shared>, agent: &str, before: Task, base: &str, mu
     t.branch = Some(wt.branch);
     t.fork_point = Some(wt.fork_point);
     t.reason = None;
+    t.head = None;
     let text = assignment_text(shared, &st, &t, agent);
     // Signed by the broker (it prepares the worktree): the agent does not receive its own events.
     record(&mut st, shared, SYSTEM, "running", &t, vec![agent.to_string()], text)?;
@@ -417,7 +435,8 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
     let (before, base) = {
         let st = State::lock(shared);
         let t = get(&st, req)?;
-        require_state(&t, &[RUNNING], "done")?;
+        // Again after done only for commits made since: they need a new review.
+        require_state(&t, &[RUNNING, WAITING_REVIEW, APPROVED], "done")?;
         if t.assignee.as_deref() != Some(&agent) {
             return Err(err(
                 "forbidden",
@@ -426,12 +445,16 @@ fn done(shared: &Shared, who: &Who, req: &Value) -> Res {
         }
         (t, st.persisted.base.clone().unwrap_or_default())
     };
-    let warnings = task::check_done(&shared.repo, &before, &base, &crate::worker::deny_paths(&shared.repo))
+    if before.state != RUNNING && branch_moved(&shared.repo.root, &before) == Some(false) {
+        return Err(err("bad_state", format!("{} is already {}: no commit since task done", before.id, before.state)));
+    }
+    let (head, warnings) = task::check_done(&shared.repo, &before, &base, &crate::worker::deny_paths(&shared.repo))
         .map_err(|m| err("not_ready", m))?;
     let mut st = State::lock(shared);
     unchanged(&st, &before)?;
     let mut t = before;
     t.state = WAITING_REVIEW.into();
+    t.head = Some(head);
     let (to, who_reviews) = match &t.reviewer {
         Some(r) => (vec![r.clone()], format!("review requested from {r}")),
         None => (vec![], "a reviewer different from the implementer is needed".to_string()),

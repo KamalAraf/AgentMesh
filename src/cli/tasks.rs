@@ -31,7 +31,8 @@ pub(super) fn from_chat(a: &Args, c: &mut Client) -> Result<(), Fail> {
 fn request(a: &Args) -> Result<(String, Value), Fail> {
     let Some(action) = a.pos.first().cloned() else {
         return Err(Fail::Usage(
-            "task: missing action (new, list, show, claim, done, block, retry, release, spawn, cancel, paths)".into(),
+            "task: missing action (new, list, show, diff, claim, done, block, retry, release, spawn, cancel, paths)"
+                .into(),
         ));
     };
     let rest = &a.pos[1..];
@@ -53,7 +54,7 @@ fn request(a: &Args) -> Result<(String, Value), Fail> {
             }
         }
         "list" => {}
-        "show" | "claim" | "done" | "retry" | "cancel" => req["task"] = json!(id()?),
+        "show" | "diff" | "claim" | "done" | "retry" | "cancel" => req["task"] = json!(id()?),
         "block" => {
             req["task"] = json!(id()?);
             req["reason"] = json!(rest[1..].join(" "));
@@ -100,6 +101,7 @@ fn print_result(action: &str, v: &Value) {
             }
         }
         "show" => println!("{}", chat::task_card(&v["task"])),
+        "diff" => println!("{}", v["text"].as_str().unwrap_or("")),
         _ => println!("{}", chat::task_line(&v["task"])),
     }
     if let Some(a) = v["agent"].as_str() {

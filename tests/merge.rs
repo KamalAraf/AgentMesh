@@ -124,6 +124,10 @@ fn apply_refuses_when_anything_changed_after_the_preview() {
 
     commit_file(&r.worktree(&t1), "src/net.rs", "changed after the preview", "fix: net\n\nAgentMesh-Agent: a-1");
     assert!(r.err(&["merge", "apply", "--yes"]).contains("stale_preview"));
+    // The new commit was neither checked nor reviewed: done and approve again.
+    assert!(r.err(&["merge", "preview"]).contains("branch moved after task done"));
+    r.ok(&["task", "done", &t1, "--agent", "a-1"]);
+    approve(&r, &t1);
 
     r.ok(&["merge", "preview"]);
     git(&r.dir, &["checkout", "-q", "-b", "other"]);

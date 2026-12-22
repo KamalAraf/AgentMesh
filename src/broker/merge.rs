@@ -1,7 +1,7 @@
 //! Review and merge: the reviewer's verdict, a cumulative `merge preview` with `resolve` tasks on
 //! conflicts, a fast-forward `merge apply` after the user's confirmation. Never push.
 
-use super::tasks::{get, record};
+use super::tasks::{branch_moved, get, record};
 use super::{ApiError, Res, Shared, State, Who, err, workers};
 use crate::merge::{self, Preview, Simulation, Step};
 use crate::model::{SYSTEM, USER};
@@ -142,6 +142,9 @@ pub(super) fn review(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
         (RUNNING, "needs changes")
     };
     t.state = state.into();
+    if t.state == RUNNING {
+        t.head = None;
+    }
     let text = format!("{} {verb} by {}: {note}", t.id, who.name());
     record(&mut st, shared, who.name(), "review", &t, vec![assignee.clone()], text)?;
     if let Some(busy) = &busy {
@@ -191,7 +194,7 @@ fn plan(st: &State, root: &Path) -> Result<Vec<(Task, Slot)>, ApiError> {
                 Some(r) if r.state == APPROVED => {
                     let original_branch = t.branch.as_deref().unwrap_or_default();
                     let resolve_branch = r.branch.as_deref().unwrap_or_default();
-                    match is_ancestor(root, original_branch, resolve_branch) {
+                    match is_ancestor(root, &merge_rev(&t), &merge_rev(r)) {
                         Ok(true) => Slot::Ready(r.clone()),
                         Ok(false) => Slot::Waiting {
                             resolve: r.id.clone(),
@@ -206,10 +209,20 @@ fn plan(st: &State, root: &Path) -> Result<Vec<(Task, Slot)>, ApiError> {
                 Some(r) => Slot::Waiting { resolve: r.id.clone(), reason: format!("{} is waiting for approval", r.id) },
                 None => Slot::Ready(t.clone()),
             };
+            if let Slot::Ready(r) = &slot
+                && branch_moved(root, r) == Some(true)
+            {
+                return Err(err("bad_state", format!("{}: branch moved after task done: run task done again", r.id)));
+            }
             Ok((t, slot))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(plan)
+}
+
+/// The commit to merge for `t`: the one `task done` checked (the branch for tasks done before it was recorded).
+fn merge_rev(t: &Task) -> String {
+    t.head.clone().or_else(|| t.branch.clone()).unwrap_or_default()
 }
 
 fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
@@ -288,6 +301,7 @@ fn preview(shared: &Shared) -> Res {
         .map(|(_, t)| Step {
             task: t.id.clone(),
             branch: t.branch.clone().unwrap_or_default(),
+            head: merge_rev(t),
             message: merge_message(t),
         })
         .collect();
@@ -358,6 +372,7 @@ fn create_resolve(shared: &Shared, original: &Task, parent: &str, files: &[Strin
         fork_point: Some(parent.to_string()),
         resolves: Some(original.id.clone()),
         reason: None,
+        head: None,
     };
     let text = format!(
         "{id} created: in its worktree run `git merge {orig_branch}`, resolve the conflicts ({files}) and commit; then task done {id}",

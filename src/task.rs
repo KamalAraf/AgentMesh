@@ -45,6 +45,9 @@ pub struct Task {
     /// Reason for the last block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Branch commit checked by `task done`: the one reviewed and merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 impl Task {
@@ -184,17 +187,39 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     go(pattern.as_bytes(), target.as_bytes())
 }
 
+/// Where the task's own changes up to `tip` start. Base merged into the branch: its commits and files
+/// are not the task's. A resolve task forks from a preview, not from base, so there merge-base is not
+/// after the fork point and fp stays.
+fn baseline(repo: &Repo, fp: &str, tip: &str, base: &str) -> String {
+    repo::git(&repo.root, &["merge-base", tip, base])
+        .ok()
+        .filter(|mb| repo::git(&repo.root, &["merge-base", "--is-ancestor", fp, mb]).is_ok())
+        .unwrap_or_else(|| fp.to_string())
+}
+
+/// `git diff --stat` of the task's own changes, up to `head` once done, else up to the branch tip.
+pub fn diff_stat(repo: &Repo, task: &Task, base: &str) -> Result<String, String> {
+    let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) else {
+        return Err(format!("{} has no branch yet", task.id));
+    };
+    let tip = match &task.head {
+        Some(h) => h.clone(),
+        None => repo::git(&repo.root, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")])?,
+    };
+    let from = baseline(repo, fp, &tip, base);
+    let stat = repo::git(&repo.root, &["diff", "--stat=120", &from, &tip])?;
+    Ok(format!("git diff {} {}\n{stat}", &from[..from.len().min(12)], &tip[..tip.len().min(12)]))
+}
+
 /// `deny` are the secret-file patterns (`deny_paths`): no commit of the task may touch them.
-pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Result<Vec<String>, String> {
+/// Ok = the checked branch commit and the warnings to show.
+pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Result<(String, Vec<String>), String> {
     let (Some(branch), Some(fp)) = (&task.branch, &task.fork_point) else {
         return Err("the task has no branch: claim it first".into());
     };
-    // Base merged into the branch: its commits and files are not the task's. A resolve task forks
-    // from a preview, not from base, so there merge-base is not after the fork point and fp stays.
-    let baseline = repo::git(&repo.root, &["merge-base", branch, base])
-        .ok()
-        .filter(|mb| repo::git(&repo.root, &["merge-base", "--is-ancestor", fp, mb]).is_ok())
-        .unwrap_or_else(|| fp.clone());
+    // Every check runs on this commit, the one recorded for review and merge.
+    let head = repo::git(&repo.root, &["rev-parse", "--verify", &format!("{branch}^{{commit}}")])?;
+    let baseline = baseline(repo, fp, &head, base);
     let path = worktree_path(repo, &task.id);
     let mut warnings = Vec::new();
     if path.exists() {
@@ -206,14 +231,14 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
             ));
         }
     }
-    let range = format!("{baseline}..{branch}");
+    let range = format!("{baseline}..{head}");
     // A branch whose only commits merge the base in has no work of its own.
     let count: u64 = repo::git(&repo.root, &["rev-list", "--count", "--no-merges", &range])?.parse().unwrap_or(0);
     if count == 0 {
         return Err(format!("no commit on {branch} after the fork point: commit the work before task done"));
     }
     let files: Vec<String> =
-        repo::git(&repo.root, &["diff", "--name-only", &baseline, branch])?.lines().map(String::from).collect();
+        repo::git(&repo.root, &["diff", "--name-only", &baseline, &head])?.lines().map(String::from).collect();
     // All files touched by any commit: a secret added and then removed stays in the history.
     let touched = repo::git(&repo.root, &["log", "--name-only", "--format=", &range])?;
     let mut secrets: Vec<&str> =
@@ -282,7 +307,7 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
         warnings.push(format!("commits without an AgentMesh-Agent trailer: {}", untagged.join(", ")));
     }
     if !base.is_empty()
-        && let Some(conflicts) = base_conflicts(repo, base, branch)
+        && let Some(conflicts) = base_conflicts(repo, base, &head)
     {
         warnings.push(format!(
             "conflicts with {base} in: {}. Merge {base} into {branch} and resolve them before review",
@@ -292,7 +317,7 @@ pub fn check_done(repo: &Repo, task: &Task, base: &str, deny: &[String]) -> Resu
     let n = files.len();
     let plural = |k: usize| if k == 1 { "" } else { "s" };
     warnings.insert(0, format!("{count} commit{}, {n} file{}", plural(count as usize), plural(n)));
-    Ok(warnings)
+    Ok((head, warnings))
 }
 
 /// Commits on `base` the branch does not have yet (equals fork_point..base until base is merged in).

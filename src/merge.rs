@@ -24,6 +24,8 @@ pub struct Preview {
 pub struct Step {
     pub task: String,
     pub branch: String,
+    /// The commit to merge: the one `task done` checked.
+    pub head: String,
     pub message: String,
 }
 
@@ -104,7 +106,7 @@ pub fn simulate(root: &Path, base_commit: &str, steps: &[Step]) -> Result<Simula
     let mut parent = base_commit.to_string();
     let mut heads = Vec::with_capacity(steps.len());
     for (index, s) in steps.iter().enumerate() {
-        let head = rev_parse(root, &s.branch)?;
+        let head = rev_parse(root, &s.head)?;
         match merge_tree(root, &parent, &head)? {
             Ok(tree) => {
                 parent = repo::git(root, &["commit-tree", &tree, "-p", &parent, "-p", &head, "-m", &s.message])?;

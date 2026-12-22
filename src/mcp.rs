@@ -102,7 +102,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "show", "new", "claim", "done", "block", "retry", "release", "spawn"]},
+                    "action": {"type": "string", "enum": ["list", "show", "diff", "new", "claim", "done", "block", "retry", "release", "spawn"]},
                     "task": {"type": "string", "description": "task-N."},
                     "title": {"type": "string", "description": "new."},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "new: files/folders it may change, repo-relative."},
@@ -213,6 +213,7 @@ fn format_task(v: &Value, action: &str) -> String {
             }
         }
         "show" => crate::chat::task_card(&v["task"]),
+        "diff" => v["text"].as_str().unwrap_or("").to_string(),
         _ => crate::chat::task_line(&v["task"]),
     };
     if let Some(a) = v["agent"].as_str() {
