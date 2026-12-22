@@ -14,10 +14,10 @@ pub(super) fn instructions(agent: &str) {
         "{rules}
 
 Setup (once per agent, from the repository folder, with the broker running):
-  agentmesh add {agent} --provider <claude|copilot|opencode>
+  agentmesh add {agent} --provider <cli>
 
-The recommended way is the plugins in AgentWorkers/Plugin (Claude Code, Copilot CLI, OpenCode): skill,
-MCP server and hook already set up; the agent id comes from the AGENTMESH_AGENT variable.
+The recommended way is `agentmesh setup all` (or `setup <cli>`): MCP server, skill and, where the CLI
+has one, the Stop hook; the agent id is automatic or comes from the AGENTMESH_AGENT variable.
 Alternatively, the manual configuration:
 
 Claude Code:
