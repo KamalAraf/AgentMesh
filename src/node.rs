@@ -209,7 +209,8 @@ fn save_token(repo: &Repo, agent: &str, token: &str) -> Result<(), String> {
 
 fn run_job(node: &Arc<Node>, job: &Value) {
     let (id, agent) = (job["task"].as_str().unwrap_or(""), job["agent"].as_str().unwrap_or(""));
-    let mut report = json!({"op": "node_exit", "task": id, "agent": agent, "timeout_s": job["timeout_s"]});
+    let mut report =
+        json!({"op": "node_exit", "task": id, "agent": agent, "timeout_s": job["timeout_s"], "run": job["run"]});
     match work(node, job, &mut report) {
         Ok(()) => {
             if let Err(e) = upload(node, id) {

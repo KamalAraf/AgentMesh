@@ -124,6 +124,45 @@ fn a_node_runs_the_helper_and_sends_the_commit_back() {
     assert!(chat.contains("nodes-n1/.agentmesh/worktrees/task-1"), "{chat}");
 }
 
+/// A fake node over raw TCP: authenticates and polls once; returns the jobs it got.
+fn fake_poll(port: u16, token: &str, extra: Value) -> Vec<Value> {
+    let mut poll = json!({"op": "node_poll", "wait_s": 0, "info": {"clis": ["git"], "root": "/node"}});
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        poll[k] = v.clone();
+    }
+    let v = tcp(port, &[json!({"op": "node_auth", "node": "n1", "token": token}), poll]);
+    assert_eq!(v[1]["ok"], true, "{v:?}");
+    v[1]["jobs"].as_array().unwrap().clone()
+}
+
+fn node_exit(port: u16, token: &str, report: Value) -> Value {
+    tcp(port, &[json!({"op": "node_auth", "node": "n1", "token": token}), report]).remove(1)
+}
+
+#[test]
+fn a_late_exit_of_an_earlier_run_leaves_the_retried_task_alone() {
+    let port = free_port();
+    let r = hub("nodes-stale", port);
+    let token = r.json(&["node", "add", "n1"])["token"].as_str().unwrap().to_string();
+    fake_poll(port, &token, json!({}));
+    r.ok(&["task", "new", "Work", "--paths", "src"]);
+    let helper = r.json(&["task", "spawn", "task-1", "--to", "git@n1", "--yes"])["agent"].as_str().unwrap().to_string();
+    let first = fake_poll(port, &token, json!({}));
+    let run1 = first.iter().find(|j| j["kind"] == "run").unwrap()["run"].clone();
+    r.ok(&["task", "block", "task-1", "stop"]);
+    r.ok(&["task", "retry", "task-1"]);
+    let second = fake_poll(port, &token, json!({}));
+    let run2 = second.iter().find(|j| j["kind"] == "run").unwrap()["run"].clone();
+    assert_ne!(run1, run2);
+    let report = |run: &Value| json!({"op": "node_exit", "task": "task-1", "agent": helper, "run": run, "finished": true, "code": 0});
+    assert_eq!(node_exit(port, &token, report(&run1))["ignored"], true);
+    assert_eq!(r.json(&["task", "show", "task-1"])["task"]["state"], "running");
+    // The current run acts: no commits, so the task blocks with the reason.
+    assert_eq!(node_exit(port, &token, report(&run2))["ok"], true);
+    let t = r.json(&["task", "show", "task-1"])["task"].clone();
+    assert_eq!(t["state"], "blocked", "{t}");
+}
+
 #[test]
 fn the_hub_accepts_only_authenticated_nodes_acting_as_their_helpers() {
     let port = free_port();

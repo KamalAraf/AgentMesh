@@ -232,12 +232,13 @@ pub(super) fn run_on(
 ) -> Result<(), String> {
     let mut st = State::lock(shared);
     let token = st.tokens.get(agent).cloned().ok_or_else(|| format!("token of '{agent}' missing"))?;
+    let run = st.log.last_seq();
     let job = json!({
         "kind": "run", "task": t.id, "agent": agent, "token": token, "argv": cfg.worker,
         "timeout_s": cfg.timeout_s(), "prompt": prompt, "ack": ack,
-        "branch": t.branch, "fork_point": t.fork_point,
+        "branch": t.branch, "fork_point": t.fork_point, "run": run,
     });
-    st.workers.insert(t.id.clone(), workers::remote(agent, node));
+    st.workers.insert(t.id.clone(), workers::remote(agent, node, run));
     drop(st);
     queue(shared, node, job);
     Ok(())
@@ -362,18 +363,17 @@ fn apply_upload(shared: &Shared, node: &str, req: &Value, file: &std::path::Path
 /// `node_exit`: how the worker ended on the node; same outcome rules as a local worker.
 pub(super) fn exit(shared: &Arc<Shared>, node: &str, req: &Value) -> Res {
     let (id, agent) = (req["task"].as_str().unwrap_or(""), req["agent"].as_str().unwrap_or(""));
-    {
-        let mut st = State::lock(shared);
-        // A cancel, release or retry already replaced the record: this report is stale.
-        if !(owns(&st, node, id) && st.workers.get(id).is_some_and(|w| w.agent == agent)) {
-            return Ok(json!({"ignored": true}));
-        }
-        st.workers.remove(id);
-    }
+    // A cancel, release or retry already replaced the record: this report is stale.
+    // Nodes older than the `run` field are matched by node and agent only.
+    let current = State::lock(shared).workers.get(id).and_then(|w| {
+        let same = w.node.as_deref() == Some(node) && w.agent == agent;
+        (same && req["run"].as_u64().is_none_or(|r| r == w.run)).then_some(w.run)
+    });
+    let Some(run_id) = current else { return Ok(json!({"ignored": true})) };
     let output = req["output"].as_str().unwrap_or("").to_string();
     if let Some(e) = req["upload_error"].as_str() {
         let reason = format!("node {node}: sending the work back failed: {e}");
-        workers::finish(shared, id, agent, output.trim(), Err(reason));
+        workers::finish(shared, id, agent, run_id, output.trim(), Err(reason));
         return Ok(json!({}));
     }
     let run = RunResult {
@@ -384,7 +384,7 @@ pub(super) fn exit(shared: &Arc<Shared>, node: &str, req: &Value) -> Res {
     };
     let log = format!("log on node {node}: {}", req["log"].as_str().unwrap_or("?"));
     let log_tail = req["log_tail"].as_str().unwrap_or("").to_string();
-    workers::conclude(shared, id, agent, run, || log_tail, &log, req["timeout_s"].as_u64().unwrap_or(0));
+    workers::conclude(shared, id, agent, run_id, run, || log_tail, &log, req["timeout_s"].as_u64().unwrap_or(0));
     Ok(json!({}))
 }
 

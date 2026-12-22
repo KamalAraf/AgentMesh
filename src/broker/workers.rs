@@ -18,7 +18,8 @@ const MAX_LOGS: usize = 100;
 pub(super) struct Worker {
     /// None: the worker runs on `node`.
     job: Option<Arc<Job>>,
-    pid: u32,
+    /// Log seq at its start: tells the current run from a late outcome of an earlier one.
+    pub(super) run: u64,
     pub(super) agent: String,
     pub(super) node: Option<String>,
 }
@@ -80,22 +81,23 @@ fn launch(shared: &Arc<Shared>, t: &Task, agent: &str, cfg: &AgentConfig) -> Res
     let logs = shared.repo.dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     prune_logs(&logs, MAX_LOGS);
-    let log_path = logs.join(format!("{}-{}.log", t.id, State::lock(shared).log.last_seq()));
+    let run = State::lock(shared).log.last_seq();
+    let log_path = logs.join(format!("{}-{run}.log", t.id));
     let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
     let argv = worker::expand(&cfg.worker, &wt, &t.id, agent);
     let (child, job) = worker::spawn(&argv, &wt, log, agent)?;
     let (pid, job) = (child.id(), Arc::new(job));
-    let w = Worker { job: Some(Arc::clone(&job)), pid, agent: agent.to_string(), node: None };
+    let w = Worker { job: Some(Arc::clone(&job)), run, agent: agent.to_string(), node: None };
     State::lock(shared).workers.insert(t.id.clone(), w);
     let sh = Arc::clone(shared);
-    let (id, a, timeout) = (t.id.clone(), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
+    let (id, a, timeout) = ((t.id.clone(), run), agent.to_string(), Duration::from_secs(cfg.timeout_s()));
     std::thread::spawn(move || supervise(sh, id, a, child, job, (prompt, ack), timeout, log_path));
     Ok(format!("worker of {agent} started (pid {pid}, timeout {}s)", cfg.timeout_s()))
 }
 
 /// The worker of a helper placed on `node`: it runs there, the hub only keeps the record.
-pub(super) fn remote(agent: &str, node: &str) -> Worker {
-    Worker { job: None, pid: 0, agent: agent.to_string(), node: Some(node.to_string()) }
+pub(super) fn remote(agent: &str, node: &str, run: u64) -> Worker {
+    Worker { job: None, run, agent: agent.to_string(), node: Some(node.to_string()) }
 }
 
 /// Rotation: only the `keep` most recent logs are kept (the folder holds only worker logs).
@@ -119,7 +121,7 @@ fn prune_logs(dir: &std::path::Path, keep: usize) {
 #[allow(clippy::too_many_arguments)]
 fn supervise(
     shared: Arc<Shared>,
-    id: String,
+    (id, run): (String, u64),
     agent: String,
     child: Child,
     job: Arc<Job>,
@@ -127,31 +129,25 @@ fn supervise(
     timeout: Duration,
     log: PathBuf,
 ) {
-    let pid = child.id();
     // The messages in the prompt are acked once written, so the running worker does not read them again.
     let (sh, who) = (Arc::clone(&shared), Who::Agent(agent.clone()));
-    let run = worker::run(child, &job, prompt, timeout, move || {
+    let result = worker::run(child, &job, prompt, timeout, move || {
         if let Some(up_to) = ack {
             let _ = messages::ack(&sh, &who, &json!({"up_to": up_to}));
         }
     });
-    {
-        let mut st = State::lock(&shared);
-        // A retry may have already registered a new worker for the same task.
-        if st.workers.get(&id).is_some_and(|w| w.pid == pid) {
-            st.workers.remove(&id);
-        }
-    }
     let log_text = || worker::read_log_tail(&log).unwrap_or_default();
-    conclude(&shared, &id, &agent, run, log_text, &format!("log: {}", log.display()), timeout.as_secs());
+    conclude(&shared, &id, &agent, run, result, log_text, &format!("log: {}", log.display()), timeout.as_secs());
 }
 
 /// Outcome of a finished worker run (local or on a node): review, blocked with the reason, or
 /// failover when it ran out of limits or credits (the output or the log tail says so).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn conclude(
     shared: &Arc<Shared>,
     id: &str,
     agent: &str,
+    run_id: u64,
     run: worker::RunResult,
     log_text: impl FnOnce() -> String,
     log: &str,
@@ -173,17 +169,28 @@ pub(super) fn conclude(
     } else {
         Ok(())
     };
-    finish(shared, id, agent, output.trim(), outcome);
-    if limited {
+    if finish(shared, id, agent, run_id, output.trim(), outcome) && limited {
         failover(shared, id, agent);
     }
 }
 
 /// Publish the output in the task thread and move the task to review (with the same checks as
-/// `task done`) or to blocked with the reason.
-pub(super) fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, outcome: Result<(), String>) {
+/// `task done`) or to blocked with the reason. Only the task's current worker run (`run`) acts:
+/// false for a late outcome of a run that was stopped or replaced.
+pub(super) fn finish(
+    shared: &Arc<Shared>,
+    id: &str,
+    agent: &str,
+    run: u64,
+    output: &str,
+    outcome: Result<(), String>,
+) -> bool {
     let still_running = {
         let mut st = State::lock(shared);
+        let current = st.workers.get(id).is_some_and(|w| w.run == run);
+        if current {
+            st.workers.remove(id);
+        }
         if !output.is_empty() {
             let text = tail_chars(output, MAX_TEXT - 64);
             let _ = st.append(shared, "chat", agent, |e| {
@@ -192,11 +199,11 @@ pub(super) fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, 
             });
         }
         let n = task::parse_task_id(id).unwrap_or(0);
-        st.tasks.get(&n).is_some_and(|t| t.state == RUNNING && t.assignee.as_deref() == Some(agent))
+        current && st.tasks.get(&n).is_some_and(|t| t.state == RUNNING && t.assignee.as_deref() == Some(agent))
     };
-    // If the task was blocked, released or cancelled in the meantime, the outcome leaves it alone.
+    // If the task was blocked, released, cancelled or retried in the meantime, the outcome leaves it alone.
     if !still_running {
-        return;
+        return false;
     }
     let result = outcome.and_then(|()| {
         tasks::handle(shared, &Who::Agent(agent.into()), &json!({"action": "done", "task": id}))
@@ -206,6 +213,7 @@ pub(super) fn finish(shared: &Arc<Shared>, id: &str, agent: &str, output: &str, 
     if let Err(reason) = result {
         tasks::block_by_system(shared, id, agent, &reason);
     }
+    true
 }
 
 /// `task spawn`: hand the task to a new headless agent (helper or replacement) of the chosen
