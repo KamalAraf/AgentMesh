@@ -37,7 +37,7 @@ fn drop_resolve(shared: &Shared, req: &Value) -> Res {
             return Err(err("bad_state", format!("{} is already {}", resolve.id, resolve.state)));
         }
         let original = get(&st, &json!({"task": original_id}))?;
-        workers::terminate(shared, &mut st, &resolve.id).map_err(|m| err("worker_alive", m))?;
+        st = workers::terminate(shared, st, &resolve)?;
 
         resolve.state = task::CANCELLED.into();
         let to: Vec<String> = resolve.assignee.iter().cloned().collect();

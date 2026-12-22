@@ -7,9 +7,11 @@ use crate::sys::Job;
 use crate::task::{self, LEASED, OPEN, RUNNING, Task};
 use crate::worker::{self, AgentConfig, tail_chars};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 /// Worker logs kept in .agentmesh/logs.
@@ -363,36 +365,58 @@ the task stays blocked (task spawn {id} --to <cli> when one is available again)"
 }
 
 /// Assign open tasks to free `auto_start` agents, in a thread so as not to slow down whoever
-/// caused the change. The claim does the same checks as a manual claim.
+/// caused the change. One pass at a time: requests during a pass cause one more pass after it.
 pub(super) fn auto_claim(shared: &Arc<Shared>) {
+    shared.auto_claim_again.store(true, Ordering::SeqCst);
+    if shared.auto_claim_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let shared = Arc::clone(shared);
     std::thread::spawn(move || {
-        let (agents, open): (Vec<String>, Vec<String>) = {
-            let st = State::lock(&shared);
-            let open = st.tasks.values().filter(|t| t.state == task::OPEN).map(|t| t.id.clone()).collect();
-            (st.agents.keys().cloned().collect(), open)
-        };
-        if open.is_empty() {
-            return;
-        }
-        let auto =
-            agents.into_iter().filter(|a| matches!(worker::agent_config(&shared.repo, a), Ok(Some(c)) if c.auto_start));
-        let mut taken = Vec::new();
-        for agent in auto {
-            for id in open.iter().filter(|id| !taken.contains(*id)) {
-                let req = json!({"action": "claim", "task": id});
-                match tasks::handle(&shared, &Who::Agent(agent.clone()), &req) {
-                    Ok(_) => {
-                        taken.push(id.clone());
-                        break;
-                    }
-                    // Agent busy or broker shutting down: no point trying other tasks.
-                    Err(e) if matches!(e.code, "agent_busy" | "draining") => break,
-                    Err(_) => {}
-                }
+        loop {
+            while shared.auto_claim_again.swap(false, Ordering::SeqCst) {
+                claim_pass(&shared);
+            }
+            shared.auto_claim_busy.store(false, Ordering::SeqCst);
+            // A request between the last check and the store above would otherwise wait for the next event.
+            if !shared.auto_claim_again.load(Ordering::SeqCst) || shared.auto_claim_busy.swap(true, Ordering::SeqCst) {
+                break;
             }
         }
     });
+}
+
+/// The claim does the same checks as a manual claim; config and dirty files are read once per pass.
+fn claim_pass(shared: &Arc<Shared>) {
+    let (agents, open): (Vec<String>, Vec<String>) = {
+        let st = State::lock(shared);
+        let open = st.tasks.values().filter(|t| t.state == task::OPEN).map(|t| t.id.clone()).collect();
+        (st.agents.keys().cloned().collect(), open)
+    };
+    if open.is_empty() {
+        return;
+    }
+    let Ok(cfg) = worker::agent_configs(&shared.repo) else { return };
+    let auto: Vec<String> = agents.into_iter().filter(|a| cfg.get(a).is_some_and(|c| c.auto_start)).collect();
+    if auto.is_empty() {
+        return;
+    }
+    let Ok(dirty) = task::dirty_files(&shared.repo.root) else { return };
+    let mut taken = Vec::new();
+    for agent in auto {
+        for id in open.iter().filter(|id| !taken.contains(*id)) {
+            let req = json!({"action": "claim", "task": id});
+            match tasks::claim_dirty(shared, &Who::Agent(agent.clone()), &req, dirty.clone()) {
+                Ok(_) => {
+                    taken.push(id.clone());
+                    break;
+                }
+                // Agent busy or broker shutting down: no point trying other tasks.
+                Err(e) if matches!(e.code, "agent_busy" | "draining") => break,
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 /// At startup: a task left running by a worker of the previous broker has no supervisor anymore.
@@ -420,19 +444,40 @@ pub(super) fn reconcile(shared: &Arc<Shared>) {
     }
 }
 
-/// Terminate the task's worker tree (if any) and check that the job is empty. A worker on a node
-/// gets a kill order; its record goes, so its later report is ignored.
-pub(super) fn terminate(shared: &Shared, st: &mut State, id: &str) -> Result<(), String> {
-    let Some(w) = st.workers.get(id) else { return Ok(()) };
+/// Terminate the task's worker tree (if any). Its record goes, so its late outcome is ignored;
+/// a worker on a node gets a kill order. The wait for the tree to end releases the State lock:
+/// afterwards `t` must be unchanged, or the caller gets a conflict.
+pub(super) fn terminate<'a>(
+    shared: &'a Shared,
+    mut st: MutexGuard<'a, State>,
+    t: &Task,
+) -> Result<MutexGuard<'a, State>, ApiError> {
+    let Some(w) = st.workers.remove(&t.id) else { return Ok(st) };
     let Some(job) = w.job.clone() else {
         // shortcut: termination on the node is not confirmed; the node kills the tree when it polls.
         if let Some(n) = &w.node {
-            nodes::queue(shared, n, json!({"kind": "kill", "task": id}));
+            nodes::queue(shared, n, json!({"kind": "kill", "task": t.id}));
         }
-        st.workers.remove(id);
-        return Ok(());
+        return Ok(st);
     };
     job.terminate();
+    if matches!(job.active_processes(), Ok(0)) {
+        return Ok(st);
+    }
+    drop(st);
+    let gone = wait_gone(&job, &t.id);
+    let mut st = State::lock(shared);
+    if let Err(m) = gone {
+        // Still alive: it stays the task's worker, unless a new run replaced it meanwhile.
+        st.workers.entry(t.id.clone()).or_insert(w);
+        return Err(err("worker_alive", m));
+    }
+    tasks::unchanged(&st, t)?;
+    Ok(st)
+}
+
+/// Waits up to 2 s for a terminated tree to have no live process.
+fn wait_gone(job: &Job, id: &str) -> Result<(), String> {
     for _ in 0..20 {
         match job.active_processes() {
             Ok(0) => return Ok(()),
@@ -441,17 +486,21 @@ pub(super) fn terminate(shared: &Shared, st: &mut State, id: &str) -> Result<(),
         }
     }
     match job.active_processes() {
+        Ok(0) => Ok(()),
         Ok(n) => Err(format!("the worker of {id} still has {n} live processes")),
         Err(e) => Err(format!("could not check whether the worker of {id} terminated: {e}")),
     }
 }
 
-/// For `agents`: the agent's mode and the dangerous flags of its worker.
-/// Called with the state locked: `helper` says whether it is a helper.
-pub(super) fn describe(shared: &Shared, agent: &str, helper: bool) -> Value {
-    match worker::agent_config(&shared.repo, agent) {
+/// For `agents`: the agent's mode and the dangerous flags of its worker, from `cfg`
+/// (`worker::agent_configs`, parsed once per call). `helper` says whether it is a helper.
+pub(super) fn describe(cfg: &Result<BTreeMap<String, AgentConfig>, String>, agent: &str, helper: bool) -> Value {
+    match cfg.as_ref().map(|c| c.get(agent)) {
+        Ok(Some(c)) if c.worker.is_empty() => {
+            json!({"mode": "config_error", "error": format!("worker of '{agent}' is empty")})
+        }
         Ok(None) if helper => json!({"mode": "helper"}),
-        Ok(Some(cfg)) => json!({"mode": "worker", "allow_all": cfg.allow_all_flags(), "auto_start": cfg.auto_start}),
+        Ok(Some(c)) => json!({"mode": "worker", "allow_all": c.allow_all_flags(), "auto_start": c.auto_start}),
         Ok(None) => json!({"mode": "mcp"}),
         Err(m) => json!({"mode": "config_error", "error": m}),
     }

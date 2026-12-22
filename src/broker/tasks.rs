@@ -68,7 +68,7 @@ pub(super) fn hand_over(shared: &Arc<Shared>, before: &Task, to: &str, text: Str
         // Checked before anything changes: a refused claim must not leave the task without an owner.
         claimable(shared, &st, &t, to, &dirty)?;
         if leased {
-            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
+            st = workers::terminate(shared, st, before)?;
         }
         let mut notify = vec![to.to_string()];
         notify.extend(before.assignee.clone().filter(|a| a != to));
@@ -125,7 +125,7 @@ fn require_state(t: &Task, allowed: &[&str], action: &str) -> Result<(), ApiErro
 }
 
 /// After the git work outside the lock: the task must still be as it was.
-fn unchanged(st: &State, before: &Task) -> Result<(), ApiError> {
+pub(super) fn unchanged(st: &State, before: &Task) -> Result<(), ApiError> {
     match st.tasks.get(&before.num()) {
         Some(now) if now.state == before.state && now.assignee == before.assignee => Ok(()),
         _ => Err(err("conflict", format!("{} changed in the meantime: run the command again", before.id))),
@@ -291,9 +291,14 @@ When finished run `task done {id}`; if you stop run `task block {id} \"reason\"`
 }
 
 fn claim(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
-    let agent = agent_of(who, "claim")?;
     // Uncommitted changes in the main repository: read before the lock.
     let dirty = task::dirty_files(&shared.repo.root).map_err(git_err)?;
+    claim_dirty(shared, who, req, dirty)
+}
+
+/// `claim` with the dirty files already read (auto_claim reads them once per pass).
+pub(super) fn claim_dirty(shared: &Arc<Shared>, who: &Who, req: &Value, dirty: Vec<String>) -> Res {
+    let agent = agent_of(who, "claim")?;
     let (claimed, base) = {
         let mut st = State::lock(shared);
         let mut t = get(&st, req)?;
@@ -478,7 +483,7 @@ fn block(shared: &Shared, who: &Who, req: &Value) -> Res {
         return Err(err("forbidden", format!("{} belongs to {assignee}, not to {a}", t.id)));
     }
     // A worker still alive stops writing in the worktree.
-    workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
+    st = workers::terminate(shared, st, &t)?;
     t.state = BLOCKED.into();
     t.reason = Some(reason.clone());
     // If the user blocks, the assignee must know.
@@ -506,7 +511,7 @@ fn retry(shared: &Arc<Shared>, who: &Who, req: &Value) -> Res {
             ));
         }
         // The previous worker must not survive next to the new one.
-        workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
+        st = workers::terminate(shared, st, &t)?;
         let base = st.persisted.base.clone().unwrap_or_default();
         (t, base, assignee)
     };
@@ -558,7 +563,7 @@ fn release(shared: &Shared, who: &Who, req: &Value) -> Res {
                 }
                 return Err(err("needs_confirmation", m));
             }
-            workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
+            st = workers::terminate(shared, st, &t)?;
             vec![assignee.clone()]
         }
     };
@@ -589,7 +594,7 @@ fn cancel(shared: &Shared, who: &Who, req: &Value) -> Res {
         if t.is_terminal() {
             return Err(err("bad_state", format!("{} is already {}", t.id, t.state)));
         }
-        workers::terminate(shared, &mut st, &t.id).map_err(|m| err("worker_alive", m))?;
+        st = workers::terminate(shared, st, &t)?;
         let to: Vec<String> = t.assignee.iter().cloned().collect();
         t.state = CANCELLED.into();
         record(

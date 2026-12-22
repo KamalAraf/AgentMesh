@@ -249,6 +249,11 @@ pub fn deny_paths(repo: &Repo) -> Vec<String> {
         .unwrap_or_else(|| DEFAULT_DENY_PATHS.iter().map(|s| s.to_string()).collect())
 }
 
+/// `[agents.*]` of agentmesh.toml, parsed once for callers that look at many agents.
+pub fn agent_configs(repo: &Repo) -> Result<BTreeMap<String, AgentConfig>, String> {
+    load(repo).map(|c| c.agents)
+}
+
 /// Worker config of an agent; None if the agent has no worker (MCP agent).
 pub fn agent_config(repo: &Repo, agent: &str) -> Result<Option<AgentConfig>, String> {
     let path = config_path(repo);

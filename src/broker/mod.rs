@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, BufReader, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -102,6 +102,9 @@ struct Shared {
     /// Separate lock, always taken after `st` when both are needed.
     nodes: Mutex<nodes::Nodes>,
     nodes_cv: Condvar,
+    /// `workers::auto_claim`: a pass is running / another pass was requested.
+    auto_claim_busy: AtomicBool,
+    auto_claim_again: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -338,6 +341,8 @@ pub fn run(repo: Repo) -> Result<(), String> {
         next_conn: AtomicU64::new(1),
         nodes: Mutex::new(nodes::load(&repo)),
         nodes_cv: Condvar::new(),
+        auto_claim_busy: AtomicBool::new(false),
+        auto_claim_again: AtomicBool::new(false),
     });
     // A wrong [hub] section must not stop local work: it is reported in the chat.
     let hub = match nodes::listen(&shared) {

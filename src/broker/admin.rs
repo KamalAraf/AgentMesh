@@ -75,6 +75,7 @@ pub(super) fn hello(
 }
 
 pub(super) fn agents(shared: &Shared) -> Value {
+    let cfg = crate::worker::agent_configs(&shared.repo);
     let st = State::lock(shared);
     let list: Vec<Value> = st
         .agents
@@ -87,7 +88,7 @@ pub(super) fn agents(shared: &Shared) -> Value {
                 "online": st.sessions.contains_key(id),
                 "cursor": st.persisted.cursors.get(id),
                 "rooms": a.subs.iter().map(|s| s.room.clone()).collect::<Vec<_>>(),
-                "worker": workers::describe(shared, id, st.spawned.contains(id)),
+                "worker": workers::describe(&cfg, id, st.spawned.contains(id)),
                 "running": st.workers.iter().find(|(_, w)| w.agent == *id).map(|(task, _)| task),
             })
         })
