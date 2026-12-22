@@ -166,3 +166,24 @@ fn control_characters_are_neutralised() {
     let shown = r.ok(&["inbox", "--limit", "5"]);
     assert!(shown.contains("red ?[31mX\nok?\tend") && !shown.contains('\u{1b}'), "{shown:?}");
 }
+
+#[test]
+fn a_room_joined_during_a_wait_is_delivered() {
+    let r = TestRepo::new("join-wait", true);
+    r.start();
+    r.ok(&["add", "bot-1", "--provider", "x"]);
+    let wait = Command::new(EXE)
+        .args(["inbox", "bot-1", "--wait", "15", "--json"])
+        .current_dir(&r.dir)
+        .env("AGENTMESH_AS_USER", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // Reviewer of a new task: bot-1 joins its room through an event not addressed to it.
+    r.ok(&["task", "new", "X", "--paths", "src", "--reviewer", "bot-1"]);
+    r.ok(&["say", "--room", "task-1", "in the new room"]);
+    let out = wait.wait_with_output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["messages"].as_array().unwrap().iter().any(|m| m["body"]["text"] == "in the new room"), "{v}");
+}

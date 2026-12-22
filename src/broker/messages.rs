@@ -126,10 +126,11 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&dyn O
     }
     let limit = req["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
     let me = who.name().to_string();
-    let subs = match who {
+    let subs_of = |st: &State| match who {
         Who::User => vec![],
-        Who::Agent(a) => State::lock(shared).agents.get(a).map(|x| x.subs.clone()).unwrap_or_default(),
+        Who::Agent(a) => st.agents.get(a).map(|x| x.subs.clone()).unwrap_or_default(),
     };
+    let subs = subs_of(&State::lock(shared));
 
     // History: messages before before_seq, without touching the cursor, with the stream's visibility.
     if let Some(before) = req["before_seq"].as_u64() {
@@ -169,7 +170,11 @@ pub(super) fn inbox(shared: &Shared, who: &Who, req: &Value, pipe: Option<&dyn O
     let mut bytes = 0usize;
     let mut more = false;
     loop {
-        let view = State::lock(shared).log.view();
+        // Rooms joined during a wait count from this pass on.
+        let (view, subs) = {
+            let st = State::lock(shared);
+            (st.log.view(), subs_of(&st))
+        };
         let upto = view.last_seq();
         view.forward(scanned + 1, |e| {
             if visible(who, &subs, &e) {
