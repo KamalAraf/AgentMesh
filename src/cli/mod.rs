@@ -72,8 +72,7 @@ Usage: agentmesh <command> [options]
   version                              version
 
 Options: --name value or --name=value; unknown options are a usage error (exit 2).
-task cancel, task paths, task release --force, merge apply --yes and stop --force: only the user, from their terminal
-(from a script or an orchestrator session the user starts: set AGENTMESH_AS_USER=1).
+task cancel, task paths, task release --force, merge apply --yes and stop --force: only the user, from their terminal.
 There is one broker per git repository; only the MCP bridge of an already used project restarts it by itself.";
 
 /// Options that take a value.
@@ -185,8 +184,9 @@ impl Args {
 /// Guard rail, not security: an agent running the exe must not act as the user for these actions.
 fn user_only(what: &str) -> Result<(), Fail> {
     use std::io::IsTerminal;
-    // AGENTMESH_AS_USER: for the integration tests, whose stdin is never a console.
-    if std::env::var_os("AGENTMESH_AS_USER").is_some() {
+    // AGENTMESH_AS_USER: for the integration tests, whose stdin is never a console. Debug builds
+    // only: in a release any agent with a shell could set it.
+    if cfg!(debug_assertions) && std::env::var_os("AGENTMESH_AS_USER").is_some() {
         return Ok(());
     }
     if std::env::var_os("AGENTMESH_AGENT").is_some() || !std::io::stdin().is_terminal() {
