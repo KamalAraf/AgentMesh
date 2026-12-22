@@ -41,7 +41,7 @@ fn claim_creates_worktree_on_branch_from_base() {
     let inbox = r.json(&["inbox", "a-1"]);
     let m = &inbox["messages"][0];
     assert_eq!((m["kind"].as_str(), m["to_me"].as_bool()), (Some("task"), Some(true)));
-    assert!(m["body"]["text"].as_str().unwrap().contains("AgentMesh-Agent: a-1"));
+    assert!(m["body"]["text"].as_str().unwrap().contains("task done|block task-1 --agent a-1"));
     assert!(seqs(&r.json(&["inbox", "b-1"])).is_empty());
 }
 

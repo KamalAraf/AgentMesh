@@ -272,7 +272,7 @@ fn assignment_text(shared: &Shared, st: &State, t: &Task, agent: &str) -> String
     let node_wt = st.placement.get(agent).and_then(|n| nodes::worktree_of(shared, n, &t.id).ok());
     let path = node_wt.unwrap_or_else(|| task::worktree_path(&shared.repo, &t.id));
     let mut s = format!(
-        "{id} is yours: {title}. Work only in the worktree {path} (branch {branch}) and only on: {paths}.",
+        "{id} is yours: {title}. Worktree {path} (branch {branch}), files: {paths}.",
         id = t.id,
         title = t.title,
         path = path.display(),
@@ -283,8 +283,7 @@ fn assignment_text(shared: &Shared, st: &State, t: &Task, agent: &str) -> String
         s += &format!(" Done when: {}.", t.done_when);
     }
     s += &format!(
-        " Commit in the worktree as the user (no AI co-author) with the trailer `AgentMesh-Agent: {agent}`. \
-When finished run `task done {id}`; if you stop run `task block {id} \"reason\"`.",
+        " Finish with mesh_task done; if stuck, block with a reason (CLI: agentmesh task done|block {id} --agent {agent}).",
         id = t.id
     );
     s
@@ -673,10 +672,7 @@ pub(super) fn block_all_running(st: &mut State, shared: &Shared, reason: &str) -
 pub(super) fn announce_drain(st: &mut State, shared: &Shared) -> Result<(), ApiError> {
     for t in running(st) {
         let to: Vec<String> = t.assignee.iter().cloned().collect();
-        let text = format!(
-            "stop requested: commit and close {} with `task done {}` or `task block {} \"reason\"`",
-            t.id, t.id, t.id
-        );
+        let text = format!("stop requested: commit, then mesh_task done or block {}", t.id);
         record(st, shared, USER, "drain", &t, to, text)?;
     }
     Ok(())
