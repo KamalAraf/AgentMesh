@@ -318,6 +318,7 @@ impl Bridge {
             eprintln!("AGENTMESH_ROLE: cannot assign the role to {agent}: {e}");
         }
         let ident = self.ids.get_mut(key).expect("identity just registered");
+        let retry = retryable(&req);
         for attempt in 0..2 {
             if ident.session.is_none() {
                 ident.session = Some(connect(&repo, &agent, true)?);
@@ -327,6 +328,12 @@ impl Bridge {
                     ident.session = None;
                     if attempt == 1 {
                         return Err(ClientError::Io(e));
+                    }
+                    // The broker may have applied it before the connection dropped.
+                    if !retry {
+                        return Err(ClientError::Io(format!(
+                            "{e}; it may have been applied: check with mesh_task show before retrying"
+                        )));
                     }
                 }
                 Some(r) => return r,
@@ -440,6 +447,9 @@ impl Bridge {
                     return (tool_result(msg, true), None);
                 }
                 let mut r = json!({"op": "say", "text": text});
+                if let Ok(id) = crate::sys::random_hex(8) {
+                    r["client_ref"] = json!(id);
+                }
                 for k in ["room", "reply_to"] {
                     if let Some(v) = args[k].as_str() {
                         r[k] = json!(v);
@@ -560,6 +570,17 @@ impl Bridge {
                 let _ = c.call(json!({"op": "inbox", "ack": up_to}));
             }
         });
+    }
+}
+
+/// Safe to resend after a lost connection: reads, and say deduplicated by its client_ref.
+fn retryable(req: &Value) -> bool {
+    match req["op"].as_str().unwrap_or("") {
+        "inbox" | "agents" | "status" => true,
+        "say" => req["client_ref"].is_string(),
+        "summary" => req["text"].is_null(),
+        "task" | "role" => matches!(req["action"].as_str(), Some("list" | "show" | "diff")),
+        _ => false,
     }
 }
 
@@ -698,5 +719,16 @@ mod tests {
         );
         assert_eq!(format_role(&json!({"text": ""}), "show"), "(no file)");
         assert_eq!(format_role(&json!({"roles": []}), "list"), "no roles");
+    }
+
+    #[test]
+    fn only_reads_and_deduplicated_say_are_resent() {
+        assert!(retryable(&json!({"op": "inbox", "ack": 3})));
+        assert!(retryable(&json!({"op": "task", "action": "show"})));
+        assert!(retryable(&json!({"op": "say", "text": "x", "client_ref": "ab"})));
+        assert!(!retryable(&json!({"op": "say", "text": "x"})));
+        assert!(!retryable(&json!({"op": "task", "action": "claim"})));
+        assert!(!retryable(&json!({"op": "review", "verdict": "approve"})));
+        assert!(!retryable(&json!({"op": "summary", "text": "new"})));
     }
 }
