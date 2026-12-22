@@ -159,19 +159,24 @@ pub fn run(repo: Repo) -> Result<(), String> {
         }
     });
     println!("node {} serving hub {} from {}", node.cfg.name, node.cfg.hub, node.repo.root.display());
+    // Ids of the jobs received, acknowledged on the next poll (also after a reconnection).
+    let mut acked: Vec<Value> = Vec::new();
     loop {
-        if let Err(e) = control(&node) {
+        if let Err(e) = control(&node, &mut acked) {
             eprintln!("{e}; retrying in {}s", RETRY.as_secs());
         }
         std::thread::sleep(RETRY);
     }
 }
 
-fn control(node: &Arc<Node>) -> Result<(), String> {
+fn control(node: &Arc<Node>, acked: &mut Vec<Value>) -> Result<(), String> {
     let mut hub = Hub::connect(&node.cfg)?;
     loop {
-        let v = hub.call(json!({"op": "node_poll", "info": info(&node.repo), "wait_s": POLL_WAIT_S}))?;
-        for job in v["jobs"].as_array().into_iter().flatten() {
+        let req = json!({"op": "node_poll", "info": info(&node.repo), "wait_s": POLL_WAIT_S, "acked": acked});
+        let v = hub.call(req)?;
+        let jobs = v["jobs"].as_array().cloned().unwrap_or_default();
+        *acked = jobs.iter().map(|j| j["id"].clone()).filter(|id| !id.is_null()).collect();
+        for job in &jobs {
             let id = job["task"].as_str().unwrap_or("").to_string();
             match job["kind"].as_str() {
                 Some("kill") => {

@@ -183,6 +183,22 @@ fn a_helper_id_reused_locally_leaves_its_old_node() {
 }
 
 #[test]
+fn node_jobs_are_sent_again_until_acknowledged() {
+    let port = free_port();
+    let r = hub("nodes-ack", port);
+    let token = r.json(&["node", "add", "n1"])["token"].as_str().unwrap().to_string();
+    fake_poll(port, &token, json!({"acked": []}));
+    r.ok(&["task", "new", "Work", "--paths", "src"]);
+    r.ok(&["task", "spawn", "task-1", "--to", "git@n1", "--yes"]);
+    let jobs = fake_poll(port, &token, json!({"acked": []}));
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    // The response was lost: the next poll, without the ack, gets the job again.
+    let again = fake_poll(port, &token, json!({"acked": []}));
+    assert_eq!(again, jobs);
+    assert!(fake_poll(port, &token, json!({"acked": [jobs[0]["id"]]})).is_empty());
+}
+
+#[test]
 fn the_hub_accepts_only_authenticated_nodes_acting_as_their_helpers() {
     let port = free_port();
     let r = hub("nodes-auth", port);

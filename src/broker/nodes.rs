@@ -26,6 +26,9 @@ pub(super) struct Nodes {
     /// Node name -> token, saved in .agentmesh/nodes.json (git-ignored like tokens.json).
     tokens: BTreeMap<String, String>,
     live: HashMap<String, Live>,
+    /// Job ids are `<prefix>-<n>`: random per hub run, so an ack meant for a previous run matches nothing.
+    prefix: String,
+    next_job: u64,
 }
 
 struct Live {
@@ -41,7 +44,8 @@ fn tokens_path(repo: &Repo) -> PathBuf {
 pub(super) fn load(repo: &Repo) -> Nodes {
     let tokens =
         std::fs::read(tokens_path(repo)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-    Nodes { tokens, live: HashMap::new() }
+    let prefix = crate::sys::random_hex(4).unwrap_or_else(|_| format!("{:x}", std::process::id()));
+    Nodes { tokens, live: HashMap::new(), prefix, next_job: 0 }
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Nodes> {
@@ -244,9 +248,11 @@ pub(super) fn run_on(
     Ok(())
 }
 
-pub(super) fn queue(shared: &Shared, node: &str, job: Value) {
+pub(super) fn queue(shared: &Shared, node: &str, mut job: Value) {
     let mut n = lock(shared);
     if n.tokens.contains_key(node) {
+        n.next_job += 1;
+        job["id"] = json!(format!("{}-{}", n.prefix, n.next_job));
         // A node not seen since the hub started gets the job on its first poll; it is not online yet.
         let unseen = Instant::now().checked_sub(LOST_AFTER).unwrap_or_else(Instant::now);
         let l = n.live.entry(node.to_string()).or_insert_with(|| Live {
@@ -260,7 +266,10 @@ pub(super) fn queue(shared: &Shared, node: &str, job: Value) {
 }
 
 /// `node_poll`: records the node's info and returns its queued jobs, waiting up to `wait_s`.
+/// A job stays queued, and is sent again, until a poll lists its id in `acked`: a dropped
+/// connection does not lose it. Nodes that send no `acked` get each job once.
 pub(super) fn poll(shared: &Shared, node: &str, req: &Value) -> Res {
+    let acked = req["acked"].as_array();
     let wait = Duration::from_secs(req["wait_s"].as_u64().unwrap_or(0).min(MAX_POLL_S));
     let deadline = Instant::now() + wait;
     let mut n = lock(shared);
@@ -277,9 +286,16 @@ pub(super) fn poll(shared: &Shared, node: &str, req: &Value) -> Res {
         if !req["info"].is_null() {
             l.info = req["info"].clone();
         }
+        if let Some(acked) = acked {
+            l.jobs.retain(|j| !acked.contains(&j["id"]));
+        }
         let now = Instant::now();
         if !l.jobs.is_empty() || now >= deadline {
-            return Ok(json!({"jobs": l.jobs.drain(..).collect::<Vec<_>>()}));
+            let jobs: Vec<Value> = match acked {
+                Some(_) => l.jobs.iter().cloned().collect(),
+                None => l.jobs.drain(..).collect(),
+            };
+            return Ok(json!({"jobs": jobs}));
         }
         n = shared.nodes_cv.wait_timeout(n, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
     }
