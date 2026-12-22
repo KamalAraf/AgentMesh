@@ -369,7 +369,8 @@ pub fn prompt(
     deny: &[String],
 ) -> String {
     let mut s = format!(
-        "You are {agent}, a headless AgentMesh agent. Do the task below on your own, then exit.\n\n\
+        "You are {agent}, a headless AgentMesh agent. The task below is already claimed for you and you are in \
+its worktree: do it on your own, then exit.\n\n\
 Task: {id} - {title}\n",
         id = t.id,
         title = t.title
@@ -391,8 +392,10 @@ Rules:\n\
 - Commit here with the configured git identity (do not change it), no Co-authored-by, trailer \
 `AgentMesh-Agent: {agent}`.\n\
 - Earlier work may exist: check `git log` and `git status` and continue, do not redo it.\n\
-- End with a short summary (posted to the task thread; the work goes to review). If you cannot finish, \
-say why and exit.\n",
+- Skip mesh_summary, the guide and mesh_wait. Do not call mesh_task claim or done: exiting after your commits sends the work \
+to review. If you cannot finish, mesh_task block with the reason, then exit.\n\
+- If a command is denied, do not retry it: name it in your summary.\n\
+- End with a short summary (posted to the task thread).\n",
         wt = worktree.display(),
         branch = t.branch.as_deref().unwrap_or("?"),
         paths = t.paths.join(", "),
