@@ -160,7 +160,9 @@ impl Args {
             };
             let (name, inline) = f.split_once('=').map_or((f, None), |(n, v)| (n, Some(v)));
             if !allowed.contains(&name) {
-                return Err(format!("{cmd}: unknown option --{name}"));
+                let near = allowed.iter().filter(|a| distance(a, name) <= 2).min_by_key(|a| distance(a, name));
+                let hint = near.map(|a| format!(" (did you mean --{a}?)")).unwrap_or_default();
+                return Err(format!("{cmd}: unknown option --{name}{hint}"));
             }
             let v = match (VALUE_FLAGS.contains(&name), inline) {
                 (true, Some(v)) => v.to_string(),
@@ -183,6 +185,48 @@ impl Args {
             .map(|v| v.parse::<u64>().map_err(|_| Fail::Usage(format!("--{f}: invalid number '{v}'"))))
             .transpose()
     }
+}
+
+/// Edit distance between two option names, for "did you mean".
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != *cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The help lines of `cmd`, only those of `cmd sub` when it has its own, with their continuations.
+fn usage_of(cmd: &str, sub: Option<&str>) -> String {
+    // Command lines are indented by two spaces, their continuations by more.
+    let mut entries: Vec<(Vec<&str>, String)> = Vec::new();
+    for line in USAGE.lines() {
+        if line.starts_with("   ") {
+            if let Some((_, text)) = entries.last_mut() {
+                text.push('\n');
+                text.push_str(line);
+            }
+        } else if let Some(rest) = line.strip_prefix("  ") {
+            entries.push((rest.split_whitespace().collect(), line.to_string()));
+        }
+    }
+    let names_sub = |w: &[&str]| {
+        let mut names = w.iter().skip(1).take_while(|x| !x.starts_with(['<', '[', '-']));
+        sub.is_some_and(|s| names.any(|x| x.split('|').any(|p| p == s)))
+    };
+    let of_cmd: Vec<_> = entries.iter().filter(|(w, _)| w.first() == Some(&cmd)).collect();
+    let of_sub: Vec<_> = of_cmd.iter().filter(|(w, _)| names_sub(w)).collect();
+    let pick: Vec<&str> = if of_sub.is_empty() {
+        of_cmd.iter().map(|(_, t)| t.as_str()).collect()
+    } else {
+        of_sub.iter().map(|(_, t)| t.as_str()).collect()
+    };
+    pick.join("\n")
 }
 
 /// Guard rail, not security: an agent running the exe must not act as the user for these actions.
@@ -305,7 +349,12 @@ pub fn run() -> ExitCode {
         println!("{}", serde_json::json!({"ok": false, "error": code, "message": f.message()}));
     } else {
         match &f {
-            Fail::Usage(m) => eprintln!("{m}\n\n{USAGE}"),
+            Fail::Usage(m) => {
+                let sub = raw.get(1).map(String::as_str).filter(|s| !s.starts_with('-'));
+                let usage = usage_of(&cmd, sub);
+                let usage = if usage.is_empty() { String::new() } else { format!("usage:\n{usage}\n") };
+                eprintln!("{m}\n{usage}all commands: agentmesh help");
+            }
             Fail::Offline => eprintln!("{}", f.message()),
             _ => eprintln!("error: {}", f.message()),
         }
@@ -406,5 +455,18 @@ mod tests {
         assert_eq!(split_words("  a   b ").unwrap(), ["a", "b"]);
         assert_eq!(split_words(r#"x """#).unwrap(), ["x", ""]);
         assert!(split_words(r#"a "b"#).is_err());
+    }
+
+    #[test]
+    fn usage_errors_show_only_the_command_and_a_close_option() {
+        let e = Args::parse("task", &["new".into(), "x".into(), "--path".into(), "a".into()]).err().unwrap();
+        assert_eq!(e, "task: unknown option --path (did you mean --paths?)");
+        assert!(Args::parse("say", &["--bogus".into()]).err().unwrap().ends_with("--bogus"));
+        assert!(usage_of("task", Some("new")).starts_with("  task new <title> --paths"));
+        assert_eq!(usage_of("task", Some("show")), "  task list | show <task>");
+        let stop = usage_of("stop", None);
+        assert!(stop.starts_with("  stop [--drain") && stop.ends_with("stop the broker"), "{stop}");
+        assert_eq!(usage_of("task", Some("nope")).lines().filter(|l| l.starts_with("  task")).count(), 8);
+        assert_eq!(usage_of("nope", None), "");
     }
 }
