@@ -76,7 +76,7 @@ fn tools() -> Value {
                 "properties": {
                     "text": {"type": "string", "description": "Max 32 KiB; give a path for large content."},
                     "reply_to": {"type": "string", "description": "msg-N you reply to."},
-                    "room": {"type": "string", "description": "Default general."}
+                    "room": {"type": "string", "description": "Default general; task-N to discuss a task."}
                 },
                 "required": ["text"]
             }
