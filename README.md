@@ -3,6 +3,7 @@
 [![npm](https://img.shields.io/npm/v/agentmesh-skill)](https://www.npmjs.com/package/agentmesh-skill)
 [![release](https://img.shields.io/github/v/release/KamalAraf/AgentMesh)](https://github.com/KamalAraf/AgentMesh/releases/latest)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![M8ven Score](https://m8ven.ai/badge/mcp/kamalaraf-agentmesh-n3z46a?v=726ef2af499c46f7da73d14f47c39f1d)](https://m8ven.ai/mcp/kamalaraf-agentmesh-n3z46a?s=readme)
 
 **Run several AI coding agents on one repository without them getting in each other's way.**
 
