@@ -54,10 +54,16 @@ and pushes."
     )
 }
 
+/// MCP tool annotations; every tool works on the local repository only.
+fn hints(read_only: bool, destructive: bool, idempotent: bool) -> Value {
+    json!({"readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": false})
+}
+
 fn tools() -> Value {
     json!([
         {
             "name": "mesh_inbox",
+            "annotations": hints(false, false, false),
             "description": "New messages in your rooms and to you (FOR YOU: you are mentioned). Call at session start, checkpoints and before ending a turn. With room and before_seq: older history.",
             "inputSchema": {
                 "type": "object",
@@ -70,6 +76,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_say",
+            "annotations": hints(false, false, false),
             "description": "Post to the chat. Reply to FOR YOU messages that ask something or need action, always with reply_to. Mention only who must act (@all rarely); a literal @ goes in backticks. Do not answer acks, thanks or your own messages.",
             "inputSchema": {
                 "type": "object",
@@ -83,6 +90,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_wait",
+            "annotations": hints(false, false, false),
             "description": "Wait for new messages (max 120 s). Only while awaiting a reply.",
             "inputSchema": {
                 "type": "object",
@@ -93,6 +101,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_task",
+            "annotations": hints(false, false, false),
             "description": "Tasks. list; show; diff (the task's changes, for review); new (title, paths); claim (open task -> your worktree+branch); done (committed work -> review); block (reason); retry (resume your blocked task); release (give up your blocked task); spawn (hand an open or your task to a new headless agent). One active task per agent.",
             "inputSchema": {
                 "type": "object",
@@ -114,6 +123,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_review",
+            "annotations": hints(false, false, false),
             "description": "Review another agent's task in waiting_review (never your own): read mesh_task diff, run the tests. approve: ready to merge; changes: back to the assignee.",
             "inputSchema": {
                 "type": "object",
@@ -127,6 +137,7 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_summary",
+            "annotations": hints(false, true, true),
             "description": "Project summary: situation written by agents plus live state. Read it at session start. With text (when asked or after a key step): replace the situation (what and why, decisions, open problems, next steps; keep what still holds).",
             "inputSchema": {
                 "type": "object",
@@ -137,11 +148,13 @@ fn tools() -> Value {
         },
         {
             "name": "mesh_agents",
+            "annotations": hints(true, false, true),
             "description": "Agents: id, provider, role, online.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "mesh_role",
+            "annotations": hints(false, false, false),
             "description": "Roles: list; show (rules and memory); set (your own role); note (append to your role's memory).",
             "inputSchema": {
                 "type": "object",
@@ -704,6 +717,15 @@ mod tests {
         assert_eq!(strip_frontmatter("# No frontmatter\n---\n"), "# No frontmatter\n---\n");
         assert_eq!(strip_frontmatter("---\nunterminated"), "---\nunterminated");
         assert!(guide().starts_with("# AgentMesh"));
+    }
+
+    #[test]
+    fn every_tool_has_all_four_hints() {
+        for t in tools().as_array().unwrap() {
+            for k in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert!(t["annotations"][k].is_boolean(), "{} {k}", t["name"]);
+            }
+        }
     }
 
     #[test]

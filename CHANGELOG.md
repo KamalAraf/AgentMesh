@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `agentmesh logs <task> [--follow]` prints the log of the task's newest headless worker run; older runs are listed on stderr.
 - `start --background` says what to do next, and `stop --force` lists the tasks it blocked with the command that resumes each.
 - Usage errors show only the command's help line, and an unknown option suggests the closest one (`--path` → `--paths`).
+- MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on every tool, so clients know which tools only read.
 
 ### Changed
 
